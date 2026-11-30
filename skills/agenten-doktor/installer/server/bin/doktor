@@ -1355,17 +1355,31 @@ def aenderungsprotokoll(nummer, person, pfade, k):
         hochladen_main(k)
 
 
-def telegram_an_eigentuemer(text: str) -> None:
+def _telegram_senden(chat: str, text: str, wer: str) -> None:
     """Direkt ueber die Bot-API (sendMessage stoert das Abholen durch Kurts Gateway nicht)."""
     # Bevorzugt ein eigener Doktor-Bot, den kein Agent kennt. Ohne ihn geht der Code ueber Kurts Bot:
     # Kurt sieht ausgehende Nachrichten nicht, koennte aber selbst Nachrichten an den Eigentuemer schicken.
     g = geheim()
-    token, chat = (g.get("DOKTOR_TELEGRAM_BOT_TOKEN") or g.get("TELEGRAM_BOT_TOKEN")), konfig().get("EIGENTUEMER_TELEGRAM_ID")
+    token = g.get("DOKTOR_TELEGRAM_BOT_TOKEN") or g.get("TELEGRAM_BOT_TOKEN")
     if not token or not chat or chat == "0":
-        raise Fehler("Telegram ist nicht eingerichtet (Bot-Token oder Telegram-ID des Eigentuemers fehlt).")
+        raise Fehler(f"Telegram ist nicht eingerichtet (Bot-Token oder {wer} fehlt).")
     s, d = http_json("POST", f"https://api.telegram.org/bot{token}/sendMessage", {"chat_id": int(chat), "text": text})
     if s != 200 or not d.get("ok"):
         raise Fehler(f"Telegram-Nachricht nicht zugestellt ({s}).")
+
+
+def telegram_an_eigentuemer(text: str) -> None:
+    """Nur an den Eigentuemer persoenlich: Bestaetigungscodes gehen nie in eine Gruppe."""
+    _telegram_senden(konfig().get("EIGENTUEMER_TELEGRAM_ID", ""), text, "Telegram-ID des Eigentuemers")
+
+
+def telegram_meldung(text: str) -> None:
+    """Stoerungsmeldungen und Lebenszeichen: in die Meldegruppe, sonst an den Eigentuemer."""
+    k = konfig()
+    if k.get("MELDE_TELEGRAM_CHAT", "").strip():
+        _telegram_senden(k["MELDE_TELEGRAM_CHAT"].strip(), text, "Meldegruppe")
+    else:
+        telegram_an_eigentuemer(text)
 
 
 def pr_titel(nummer: int, k: dict) -> tuple:
@@ -2153,7 +2167,7 @@ def stoerung_melden(k: dict, defs: dict, erg: list) -> None:
             f"Was du tun musst: Öffne Claude Code und schreib: Doktor, Pflege für {k.get('DOMAIN') or 'meinen Server'}. "
             "Bis dahin können einzelne Agenten ausfallen. Diese Nachricht kommt einmal je Störung.")
     try:
-        telegram_an_eigentuemer(text)
+        telegram_meldung(text)
         logbuch("Stoerung an den Eigentuemer gemeldet", [f"rot seit {st.get('seit', '?')}: {', '.join(rot)}"], "reparatur")
     except Exception as e:  # nie die Selbstreparatur abbrechen, nur protokollieren
         logbuch("Stoerungsmeldung an den Eigentuemer nicht zugestellt", [str(e)[:200]], "reparatur")
