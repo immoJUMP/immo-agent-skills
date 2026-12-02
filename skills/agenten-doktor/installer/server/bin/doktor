@@ -904,7 +904,8 @@ def wissen_vorbereiten(k: dict) -> None:
                 shutil.copy2(x, z)
         _platzhalter_ersetzen(k)
         git("add", "-A")
-        git("commit", "-q", "-m", "Startstand: Wissensbasis und Agenten Kurt und Vera")
+        # check=False: ein zweiter Lauf ohne Vorlage findet nichts Neues zu committen
+        git("commit", "-q", "-m", "Startstand: Wissensbasis und Agenten Kurt und Vera", check=False)
         if url:
             git("push", "-q", "-u", "origin", "main")
         logbuch("Wissens-Repo angelegt", ["Vorlage und Agenten Kurt, Vera uebernommen"])
