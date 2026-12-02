@@ -235,6 +235,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
     profile = ["--profile", "meridian"] if k.get("MODELL_ANBIETER") == "meridian" else []
     if geheim().get("GMAIL_REFRESH_TOKEN"):
         profile += ["--profile", "postfach"]
+    if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
+        profile += ["--profile", "mietjump"]
     cmd = ["docker", "compose", "--project-directory", str(BASIS), "-p", "agenten", *compose_dateien(), *profile, *args]
     # compose.yaml liegt in installer/, gebaut wird relativ zu BASIS: Compose ab 5.x (Bake) verlangt dafuer
     # sonst "--allow=fs.read=..". Alle Build-Kontexte liegen unter BASIS und gehoeren root.
