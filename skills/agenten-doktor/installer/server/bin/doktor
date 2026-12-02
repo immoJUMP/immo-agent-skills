@@ -2062,8 +2062,9 @@ def pruefungen(mit_modell: bool) -> list:
         erg.append((GELB, "Sicherheitsupdates", "Neustart ausstehend (passiert automatisch 04:30)"))
     else:
         erg.append((GRUEN, "Sicherheitsupdates", "automatisch, kein Neustart offen"))
-    p = run(["tailscale", "status", "--json"], check=False, still=True)
     try:
+        # ohne installiertes Tailscale (Server nicht per cloud-init aufgesetzt) darf der Check nicht abstuerzen
+        p = run(["tailscale", "status", "--json"], check=False, still=True)
         ts = json.loads(p.stdout)
         ok = ts.get("BackendState") == "Running"
         erg.append((GRUEN if ok else GELB, "Tailscale", ts.get("Self", {}).get("DNSName", "") if ok else ts.get("BackendState", "aus")))
