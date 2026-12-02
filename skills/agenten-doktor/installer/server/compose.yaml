@@ -101,6 +101,7 @@ services:
   mietjump:
     image: mietjump:lokal
     build: ./mietjump-quelle
+    profiles: [mietjump]   # der Doktor schaltet das Profil nur ein, wenn mietjump-quelle/ da ist
     restart: unless-stopped
     <<: *log
     environment:
