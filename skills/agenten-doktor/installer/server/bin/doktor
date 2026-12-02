@@ -236,7 +236,9 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
     if geheim().get("GMAIL_REFRESH_TOKEN"):
         profile += ["--profile", "postfach"]
     cmd = ["docker", "compose", "--project-directory", str(BASIS), "-p", "agenten", *compose_dateien(), *profile, *args]
-    return run(cmd, check=check, timeout=timeout)
+    # compose.yaml liegt in installer/, gebaut wird relativ zu BASIS: Compose ab 5.x (Bake) verlangt dafuer
+    # sonst "--allow=fs.read=..". Alle Build-Kontexte liegen unter BASIS und gehoeren root.
+    return run(cmd, check=check, timeout=timeout, env=dict(os.environ, BUILDX_BAKE_ENTITLEMENTS_FS="0"))
 
 
 def container_ip(name: str) -> str:
@@ -1895,7 +1897,11 @@ def cmd_installieren(a):
         info("WARNUNG: MODELL_ANBIETER=meridian, aber CLAUDE_CODE_OAUTH_TOKEN fehlt.")
     info("Baue und starte feste Dienste (das dauert beim ersten Mal einige Minuten) ...")
     compose_agenten_schreiben({}, k) if not COMPOSE_AGENTEN.exists() else None
-    compose("build", timeout=1800)
+    # Nur bauen, was gestartet wird: ohne MietJUMP-Quelle scheitert sonst der ganze Build.
+    bauen = [d for d, ja in (("meridian", k.get("MODELL_ANBIETER") == "meridian"),
+                             ("mietjump", (BASIS / "mietjump-quelle" / "Dockerfile").exists())) if ja]
+    if bauen:
+        compose("build", *bauen, timeout=1800)
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         mietjump_zugaenge(k, defs)  # vor dem ersten Start: an 0.0.0.0 startet MietJUMP nur mit Eigentuemer-Zugang
     compose("up", "-d", "--remove-orphans", "caddy", "mongo", "rocketchat", "dateien",
