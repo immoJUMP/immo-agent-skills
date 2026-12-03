@@ -1,0 +1,175 @@
+"use strict";
+// Leitstand: holt /api/lage, zeigt Entscheidungskarten, schickt Antworten an /api/antwort.
+const $ = (s, w = document) => w.querySelector(s);
+let lage = null, filter = "offen", gesendet = new Set();
+
+function alter(iso) {
+  if (!iso) return "";
+  const min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (min < 1) return "gerade eben";
+  if (min < 60) return `vor ${min} Min.`;
+  const std = Math.round(min / 60);
+  if (std < 24) return `vor ${std} Std.`;
+  const t = Math.round(std / 24);
+  return t === 1 ? "gestern" : `vor ${t} Tagen`;
+}
+
+function melden(text, fehler = false) {
+  const m = $("#meldung");
+  m.textContent = text; m.className = "meldung" + (fehler ? " fehler" : ""); m.hidden = false;
+  clearTimeout(melden.t); melden.t = setTimeout(() => (m.hidden = true), 4000);
+}
+
+function feld(el, label, text) {
+  el.textContent = "";
+  if (!text) { el.hidden = true; return; }
+  const b = document.createElement("b"); b.textContent = label + ": ";
+  el.append(b, document.createTextNode(text)); el.hidden = false;
+}
+
+function chatLink(k) {
+  return lage && lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(k.raum)}?msg=${encodeURIComponent(k.id)}` : "#";
+}
+
+async function antworten(k, text, knoepfe) {
+  knoepfe.forEach(b => (b.disabled = true));
+  try {
+    const r = await fetch("/api/antwort", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
+      body: JSON.stringify({ karte: k.id, text }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
+    gesendet.add(k.id);
+    melden(`An ${k.agent_name} geschickt. Die Rückmeldung erscheint hier.`);
+    setTimeout(laden, 1500);
+  } catch (e) {
+    melden(`Nicht gesendet: ${e.message}`, true);
+    knoepfe.forEach(b => (b.disabled = false));
+  }
+}
+
+function karteBauen(k) {
+  const el = $("#vorlage-karte").content.firstElementChild.cloneNode(true);
+  el.classList.toggle("dringend", k.dringend);
+  el.classList.toggle("beantwortet", k.status !== "offen");
+  $(".marke", el).textContent = k.status !== "offen" ? "BEANTWORTET" : k.dringend ? "DRINGEND" : "ENTSCHEIDUNG";
+  $(".agent", el).textContent = `${k.emoji} ${k.agent_name}`;
+  $(".alter", el).textContent = alter(k.zeit);
+  $(".titel", el).textContent = k.titel;
+  $(".vorgang", el).textContent = `Vorgang ${k.vorgang}` + (k.fruehere.length ? ` · ${k.fruehere.length} frühere Karte${k.fruehere.length > 1 ? "n" : ""} zusammengefasst` : "");
+  feld($(".lage", el), "Lage", k.lage);
+  feld($(".vorschlag", el), "Vorschlag", k.vorschlag);
+
+  const darf = lage.darf_antworten && k.status === "offen" && !gesendet.has(k.id);
+  const knoepfe = [];
+  const opt = $(".optionen", el);
+  if (darf) {
+    if (k.vorschlag && !k.optionen.length) {
+      const b = document.createElement("button");
+      b.className = "knopf"; b.textContent = "Vorschlag annehmen";
+      b.onclick = () => antworten(k, `Entscheidung: Vorschlag angenommen (${k.vorschlag}).`, knoepfe);
+      opt.append(b); knoepfe.push(b);
+    }
+    k.optionen.forEach(o => {
+      const b = document.createElement("button");
+      b.className = "knopf"; b.textContent = `${o.nr}) ${o.text}`;
+      b.onclick = () => antworten(k, `Entscheidung: Option ${o.nr}, ${o.text}.`, knoepfe);
+      opt.append(b); knoepfe.push(b);
+    });
+    el.querySelectorAll(".aktionen .knopf").forEach(b => { b.onclick = () => antworten(k, b.dataset.text, knoepfe); knoepfe.push(b); });
+    const form = $(".eigene", el), inp = $("input", form);
+    knoepfe.push($("button", form));
+    form.onsubmit = ev => { ev.preventDefault(); const t = inp.value.trim(); if (t) antworten(k, t, knoepfe); };
+  } else {
+    opt.remove(); $(".aktionen", el).remove(); $(".eigene", el).remove();
+  }
+
+  const v = $(".verlauf", el);
+  if (k.mensch) v.append(blase("mensch", k.mensch));
+  if (k.rueckmeldung && (!k.mensch || k.rueckmeldung.zeit > k.mensch.zeit)) v.append(blase("agent", k.rueckmeldung));
+  else if (k.mensch) v.append(blase("agent", { wer: k.agent_name, text: "Noch keine Rückmeldung.", zeit: "" }));
+  if (gesendet.has(k.id) && !k.mensch) v.append(blase("mensch", { wer: "Du", text: "Gesendet, wird gleich angezeigt.", zeit: "" }));
+
+  const fuss = $(".fuss", el);
+  const a = document.createElement("a"); a.href = chatLink(k); a.target = "_blank"; a.rel = "noopener"; a.textContent = "Im Chat öffnen";
+  fuss.append(a);
+  if (!lage.darf_antworten && k.status === "offen") fuss.append(document.createTextNode(" · Nur lesen"));
+  return el;
+}
+
+function blase(art, e) {
+  const d = document.createElement("div"); d.className = "blase " + art;
+  const s = document.createElement("small"); s.textContent = `${e.wer}${e.zeit ? " · " + alter(e.zeit) : ""}`;
+  d.append(s, document.createTextNode(e.text)); return d;
+}
+
+function zeichnen() {
+  if (!lage) return;
+  const liste = filter === "offen" ? lage.offen : lage.erledigt;
+  const ziel = $("#karten"); ziel.textContent = "";
+  liste.forEach(k => ziel.append(karteBauen(k)));
+  const h = $("#hinweis");
+  const zeilen = [];
+  if (!liste.length) zeilen.push(filter === "offen" ? "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich." : "Noch keine beantworteten Karten in den letzten 14 Tagen.");
+  if (!lage.rc_bereit) zeilen.push("Antworten ist gerade nur im Team-Chat möglich (Zugang des Leitstands fehlt).");
+  if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
+  h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;
+  const n = lage.offen.length;
+  $("#anzahl-offen").textContent = n;
+  const p = $("#tab-zahl"); p.textContent = n; p.hidden = !n;
+  document.title = n ? `(${n}) Leitstand` : "Leitstand";
+
+  const team = $("#team"); team.textContent = "";
+  lage.team.forEach(t => {
+    const offen = lage.offen.filter(k => k.agent === t.slug).length;
+    const z = document.createElement("div"); z.className = "zeile";
+    z.innerHTML = `<span class="e"></span><div><b class="n"></b><span class="r"></span></div><div class="rechts"><div class="o"></div><a target="_blank" rel="noopener">Chat</a></div>`;
+    $(".e", z).textContent = t.emoji; $(".n", z).textContent = t.name; $(".r", z).textContent = t.rolle;
+    $(".o", z).textContent = (offen ? `${offen} offen · ` : "") + (t.letzte ? `aktiv ${alter(t.letzte)}` : "noch keine Meldung");
+    $("a", z).href = lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(t.raum)}` : "#";
+    team.append(z);
+  });
+
+  const sys = $("#system"); sys.textContent = "";
+  const pruef = (lage.status && lage.status.pruefungen) || [];
+  if (!pruef.length) sys.innerHTML = `<p class="hinweis">Noch kein Check-Ergebnis. Der Doktor prüft stündlich.</p>`;
+  pruef.forEach(p2 => {
+    const z = document.createElement("div"); z.className = "zeile";
+    z.innerHTML = `<span class="e"></span><div><b class="n"></b><span class="r"></span></div>`;
+    $(".e", z).textContent = { gruen: "🟢", gelb: "🟡", rot: "🔴" }[p2.status] || "⚪";
+    $(".n", z).textContent = p2.pruefung; $(".r", z).textContent = p2.detail;
+    sys.append(z);
+  });
+  $("#link-chat").href = lage.domain ? `https://chat.${lage.domain}` : "#";
+  const st = $("#stand");
+  const pruefZeit = lage.status && lage.status.zeit ? ` · Check ${alter(lage.status.zeit)}` : "";
+  st.textContent = `${lage.firma || "Agenten-Team"} · Stand ${new Date(lage.stand).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}${pruefZeit}`;
+  st.classList.remove("alt");
+}
+
+async function laden(frisch = false) {
+  try {
+    const r = await fetch("/api/lage" + (frisch ? "?frisch=1" : ""), { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).fehler || `HTTP ${r.status}`);
+    lage = await r.json();
+    zeichnen();
+  } catch (e) {
+    $("#stand").textContent = `Nicht aktuell: ${e.message}`; $("#stand").classList.add("alt");
+  }
+}
+
+document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
+  document.querySelectorAll(".tab").forEach(x => x.classList.toggle("aktiv", x === t));
+  document.querySelectorAll(".seite").forEach(s => s.classList.toggle("aktiv", s.id === "seite-" + t.dataset.seite));
+});
+document.querySelectorAll(".filterknopf").forEach(b => b.onclick = () => {
+  filter = b.dataset.filter;
+  document.querySelectorAll(".filterknopf").forEach(x => x.classList.toggle("aktiv", x === b));
+  zeichnen();
+});
+$("#neu").onclick = () => laden(true);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) laden(); });
+laden();
+setInterval(() => { if (!document.hidden) laden(); }, 30000);
