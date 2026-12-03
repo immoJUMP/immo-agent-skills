@@ -1,0 +1,9 @@
+{
+  "name": "Leitstand",
+  "short_name": "Leitstand",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#072645",
+  "lang": "de"
+}

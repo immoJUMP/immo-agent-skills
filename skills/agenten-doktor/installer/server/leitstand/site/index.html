@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#072645">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Leitstand">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/app.css?v=1">
+<title>Leitstand</title>
+</head>
+<body>
+<header class="kopf">
+  <div>
+    <h1>Leitstand</h1>
+    <p id="stand" class="stand">wird geladen …</p>
+  </div>
+  <button id="neu" class="rund" aria-label="Neu laden" title="Neu laden">↻</button>
+</header>
+
+<main>
+  <section id="seite-entscheidungen" class="seite aktiv" aria-labelledby="tab-entscheidungen">
+    <div class="filter" role="tablist">
+      <button class="filterknopf aktiv" data-filter="offen" role="tab">Offen <span id="anzahl-offen" class="zahl">0</span></button>
+      <button class="filterknopf" data-filter="erledigt" role="tab">Beantwortet</button>
+    </div>
+    <p id="hinweis" class="hinweis" hidden></p>
+    <div id="karten"></div>
+  </section>
+
+  <section id="seite-team" class="seite" aria-labelledby="tab-team">
+    <h2>Team</h2>
+    <div id="team" class="liste"></div>
+  </section>
+
+  <section id="seite-system" class="seite" aria-labelledby="tab-system">
+    <h2>System</h2>
+    <div id="system" class="liste"></div>
+    <p class="links"><a id="link-chat" href="#" target="_blank" rel="noopener">Team-Chat öffnen</a> · <a href="/system/" target="_blank" rel="noopener">Startseite und Dashboards</a></p>
+  </section>
+</main>
+
+<nav class="leiste" aria-label="Bereiche">
+  <button id="tab-entscheidungen" class="tab aktiv" data-seite="entscheidungen"><span class="ic">✓</span>Entscheiden<span id="tab-zahl" class="punkt" hidden></span></button>
+  <button id="tab-team" class="tab" data-seite="team"><span class="ic">◎</span>Team</button>
+  <button id="tab-system" class="tab" data-seite="system"><span class="ic">♥</span>System</button>
+</nav>
+
+<template id="vorlage-karte">
+  <article class="karte">
+    <div class="karte-kopf">
+      <span class="marke"></span>
+      <span class="agent"></span>
+      <span class="alter"></span>
+    </div>
+    <h3 class="titel"></h3>
+    <p class="vorgang"></p>
+    <p class="lage"></p>
+    <p class="vorschlag"></p>
+    <div class="optionen"></div>
+    <div class="aktionen">
+      <button class="knopf leise" data-text="Abgelehnt. Bitte nichts weiter unternehmen.">Ablehnen</button>
+      <button class="knopf leise" data-text="Erledige ich selbst. Du musst nichts weiter tun.">Erledige ich selbst</button>
+    </div>
+    <form class="eigene">
+      <input type="text" maxlength="2000" placeholder="Eigene Nachricht an den Agenten" aria-label="Eigene Nachricht">
+      <button class="knopf" type="submit">Senden</button>
+    </form>
+    <div class="verlauf"></div>
+    <p class="fuss"></p>
+  </article>
+</template>
+
+<div id="meldung" class="meldung" role="status" hidden></div>
+<script src="/app.js?v=2"></script>
+</body>
+</html>

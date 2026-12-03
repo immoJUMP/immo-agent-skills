@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Leitstand: Entscheidungskarten der Agenten fuers Handy (nur Python-Standardbibliothek).
+
+Liest die Karten im Format aus agenten/gemeinsam.md aus den Rocket.Chat-Raeumen der Agenten,
+fasst Karten desselben Vorgangs zusammen und schreibt Antworten des Inhabers als Antwort im
+Thread der Karte. Der Agent sieht eine echte Nachricht des Inhabers und wacht sofort auf.
+
+Sicherheit:
+- Laeuft nur im Docker-Netz "web" (Caddy, Rocket.Chat). Agenten erreichen den Dienst nicht direkt.
+- Caddy verlangt die Anmeldung und setzt X-Leitstand-Benutzer. Antworten darf nur INHABER_BENUTZER.
+- POST nur mit Content-Type application/json und X-Leitstand: 1, nur auf Karten aus dem aktuellen Stand.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SITE = Path(os.environ.get("LEITSTAND_SITE", "/app/site"))
+DATEN = Path(os.environ.get("LEITSTAND_DATEN", "/daten"))
+RC_URL = os.environ.get("RC_URL", "http://rocketchat:3000").rstrip("/")
+INHABER = os.environ.get("INHABER_BENUTZER", "inhaber")
+TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
+CACHE_SEK = 20
+
+KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
+OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
+DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+           "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
+
+_sperre = threading.Lock()
+_cache: dict = {"zeit": 0.0, "lage": None}
+
+
+def konfig() -> dict:
+    try:
+        return json.loads((DATEN / "konfig.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"bots": {}, "domain": ""}
+
+
+def rc_kopf() -> dict | None:
+    uid, tok = os.environ.get("LEITSTAND_RC_USER_ID", ""), os.environ.get("LEITSTAND_RC_TOKEN", "")
+    return {"X-User-Id": uid, "X-Auth-Token": tok} if uid and tok else None
+
+
+def rc(methode: str, pfad: str, daten: dict | None = None) -> dict:
+    kopf = rc_kopf()
+    if not kopf:
+        raise RuntimeError("kein Rocket.Chat-Zugang fuer den Leitstand")
+    body = json.dumps(daten).encode() if daten is not None else None
+    req = urllib.request.Request(f"{RC_URL}/api/v1/{pfad}", data=body, method=methode,
+                                 headers={**kopf, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Rocket.Chat {pfad.split('?')[0]}: HTTP {e.code}") from None
+
+
+def zeit(s: str | dict | None) -> datetime | None:
+    if isinstance(s, dict):
+        s = s.get("$date")
+    if not s:
+        return None
+    if isinstance(s, (int, float)):
+        return datetime.fromtimestamp(s / 1000, tz=timezone.utc)
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def karte_lesen(text: str) -> dict | None:
+    zeilen = [z.strip() for z in (text or "").splitlines() if z.strip()]
+    if not zeilen:
+        return None
+    m = KOPF_RE.match(zeilen[0])
+    if not m:
+        return None
+    k = {"dringend": m.group(2) == "DRINGEND", "vorgang": m.group(3).strip(), "titel": m.group(4).strip(" *") or "(ohne Titel)",
+         "lage": "", "vorschlag": "", "optionen": []}
+    for z in zeilen[1:]:
+        z2 = z.lstrip("*_ ").replace("**", "")
+        for feld in ("Lage", "Vorschlag", "Optionen"):
+            if z2.lower().startswith(feld.lower() + ":"):
+                wert = z2.split(":", 1)[1].strip()
+                if feld == "Optionen":
+                    k["optionen"] = [{"nr": n, "text": t.strip()} for n, t in OPTION_RE.findall(wert)][:5]
+                else:
+                    k[feld.lower()] = wert[:600]
+    return k
+
+
+def lage_bauen() -> dict:
+    kfg = konfig()
+    bots = kfg.get("bots", {})
+    bot_ids = {b.get("user_id") for b in bots.values()}
+    seit = (datetime.now(timezone.utc) - timedelta(days=TAGE)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    karten, team, fehler = [], [], []
+    for slug, b in bots.items():
+        letzte = None
+        try:
+            d = rc("GET", f"groups.history?roomId={urllib.parse.quote(b['rid'])}&count=300&oldest={seit}")
+            nachrichten = d.get("messages") or []
+        except (RuntimeError, KeyError) as e:
+            fehler.append(f"{b.get('name', slug)}: {e}")
+            nachrichten = []
+        for n in nachrichten:
+            if n.get("u", {}).get("_id") != b.get("user_id") or n.get("tmid"):
+                continue
+            t = zeit(n.get("ts"))
+            letzte = max(letzte, t) if letzte and t else (t or letzte)
+            k = karte_lesen(n.get("msg", ""))
+            if not k:
+                continue
+            k.update({"id": n["_id"], "rid": b["rid"], "agent": slug, "agent_name": b.get("name", slug),
+                      "emoji": b.get("emoji", "🤖"), "raum": b.get("raum", slug), "zeit": t.isoformat() if t else "",
+                      "antworten": int(n.get("tcount") or 0), "menschen_antwort": bool(set(n.get("replies") or []) - bot_ids)})
+            karten.append(k)
+        team.append({"slug": slug, "name": b.get("name", slug), "rolle": b.get("rolle", ""), "emoji": b.get("emoji", "🤖"),
+                     "raum": b.get("raum", slug), "letzte": letzte.isoformat() if letzte else ""})
+    # Thread lesen: Antwort des Menschen und Rueckmeldung des Agenten
+    for k in karten:
+        if not k["antworten"]:
+            continue
+        try:
+            d = rc("GET", f"chat.getThreadMessages?tmid={urllib.parse.quote(k['id'])}&count=50&sort=" + urllib.parse.quote('{"ts":1}'))
+        except RuntimeError:
+            continue
+        mensch, agent = None, None
+        for n in d.get("messages") or []:
+            wer = n.get("u", {})
+            eintrag = {"wer": wer.get("name") or wer.get("username", ""), "text": (n.get("msg") or "")[:500],
+                       "zeit": (zeit(n.get("ts")) or datetime.now(timezone.utc)).isoformat()}
+            if wer.get("_id") in bot_ids:
+                agent = eintrag
+            else:
+                mensch = eintrag
+        k["mensch"], k["rueckmeldung"] = mensch, agent
+        k["menschen_antwort"] = mensch is not None
+    # Dubletten: gleicher Vorgang = eine Karte, die neueste fuehrt
+    gruppen: dict = {}
+    for k in sorted(karten, key=lambda x: x["zeit"], reverse=True):
+        schluessel = re.sub(r"\s+", "", k["vorgang"].lower())
+        if schluessel in gruppen:
+            haupt = gruppen[schluessel]
+            haupt["fruehere"].append({"id": k["id"], "zeit": k["zeit"], "titel": k["titel"]})
+            haupt["dringend"] = haupt["dringend"] or k["dringend"]
+        else:
+            k["fruehere"] = []
+            gruppen[schluessel] = k
+    zusammen = list(gruppen.values())
+    for k in zusammen:
+        k["status"] = "beantwortet" if k["menschen_antwort"] else "offen"
+    offen = sorted([k for k in zusammen if k["status"] == "offen"], key=lambda x: (not x["dringend"], x["zeit"]))
+    erledigt = sorted([k for k in zusammen if k["status"] != "offen"], key=lambda x: x["zeit"], reverse=True)[:40]
+    try:
+        status = json.loads((DATEN / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        status = {}
+    return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
+            "offen": offen, "erledigt": erledigt, "team": team, "status": status, "fehler": fehler,
+            "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
+
+
+def lage(frisch: bool = False) -> dict:
+    with _sperre:
+        if frisch or not _cache["lage"] or time.time() - _cache["zeit"] > CACHE_SEK:
+            _cache["lage"], _cache["zeit"] = lage_bauen(), time.time()
+        return _cache["lage"]
+
+
+def protokoll(eintrag: dict) -> None:
+    DATEN.mkdir(parents=True, exist_ok=True)
+    with (DATEN / "entscheidungen.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(eintrag, ensure_ascii=False) + "\n")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "Leitstand"
+
+    def log_message(self, fmt, *args):  # keine Inhalte ins Protokoll
+        pass
+
+    def benutzer(self) -> str:
+        return (self.headers.get("X-Leitstand-Benutzer") or "").strip()
+
+    def senden(self, code: int, daten, art="application/json; charset=utf-8"):
+        body = daten if isinstance(daten, bytes) else json.dumps(daten, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", art)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        pfad = urllib.parse.urlsplit(self.path).path
+        if pfad == "/api/lage":
+            try:
+                d = dict(lage("frisch=1" in self.path))
+            except Exception as e:  # noqa: BLE001
+                return self.senden(502, {"fehler": str(e)[:200]})
+            d["benutzer"], d["darf_antworten"] = self.benutzer(), self.benutzer() == INHABER and d["rc_bereit"]
+            return self.senden(200, d)
+        if pfad == "/api/gesund":
+            return self.senden(200, {"ok": True})
+        if pfad in DATEIEN:
+            name, art = DATEIEN[pfad]
+            try:
+                return self.senden(200, (SITE / name).read_bytes(), art)
+            except OSError:
+                return self.senden(404, {"fehler": "fehlt"})
+        return self.senden(404, {"fehler": "unbekannt"})
+
+    def do_POST(self):
+        if urllib.parse.urlsplit(self.path).path != "/api/antwort":
+            return self.senden(404, {"fehler": "unbekannt"})
+        if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self.senden(400, {"fehler": "ungueltige Anfrage"})
+        if self.benutzer() != INHABER:
+            return self.senden(403, {"fehler": "Nur der Inhaber darf entscheiden."})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            d = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
+        except ValueError:
+            return self.senden(400, {"fehler": "kein JSON"})
+        text = str(d.get("text") or "").strip()
+        if not text or len(text) > 2000:
+            return self.senden(400, {"fehler": "Text fehlt oder ist zu lang"})
+        aktuell = lage()
+        karte = next((k for k in aktuell["offen"] + aktuell["erledigt"] if k["id"] == d.get("karte")), None)
+        if not karte:
+            return self.senden(404, {"fehler": "Karte nicht (mehr) im Leitstand"})
+        try:
+            r = rc("POST", "chat.postMessage", {"roomId": karte["rid"], "tmid": karte["id"], "text": f"@{karte['agent']} {text}"})
+        except RuntimeError as e:
+            return self.senden(502, {"fehler": str(e)})
+        if not r.get("success"):
+            return self.senden(502, {"fehler": "Rocket.Chat hat die Antwort nicht angenommen"})
+        protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": self.benutzer(), "karte": karte["id"],
+                   "agent": karte["agent"], "vorgang": karte["vorgang"], "text": text})
+        lage(frisch=True)
+        return self.senden(200, {"ok": True})
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

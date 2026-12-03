@@ -690,7 +690,10 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         "ROCKETCHAT_ALLOW_INSECURE_HTTP": "true",
         "ROCKETCHAT_USER_ID": bot["user_id"],
         "ROCKETCHAT_TOKEN": g.get(f"RC_TOKEN_{slug.upper().replace('-', '_')}", ""),
-        "ROCKETCHAT_ALLOWED_USERS": ",".join([rc_info["eigentuemer_id"]] + [b["user_id"] for b in rc_info["bots"].values()]),
+        # Der Agent mit Telegram (Kurt) liest geschaeftsfuehrung/ und nimmt Auftraege nur vom Eigentuemer an.
+        "ROCKETCHAT_ALLOWED_USERS": ",".join([rc_info["eigentuemer_id"]]
+                                             + ([] if d.get("telegram") else list(rc_info.get("team_ids") or []))
+                                             + [b["user_id"] for b in rc_info["bots"].values()]),
         "ROCKETCHAT_BOT_PEERS": ",".join(rc_info["bots"].keys()),
         "ROCKETCHAT_HOME_CHANNEL": rc_info["raeume"].get(bot["raum"], ""),
         "ROCKETCHAT_FREE_RESPONSE_CHANNELS": rc_info["raeume"].get(bot["raum"], ""),
@@ -1572,7 +1575,7 @@ def cmd_geheimnis_setzen(a):
 
 
 def basis_vorbereiten(k: dict) -> None:
-    for d in ("daten/start", "daten/dateien-konfig", "daten/rocketchat/db", "daten/mietjump", "daten/agenten", "daten/sicherung", "logbuch", "geheim"):
+    for d in ("daten/start", "daten/leitstand", "daten/dateien-konfig", "daten/rocketchat/db", "daten/mietjump", "daten/agenten", "daten/sicherung", "logbuch", "geheim"):
         (BASIS / d).mkdir(parents=True, exist_ok=True)
     os.chmod(GEHEIM_DIR, 0o700)
     besitz_setzen(DATEN / "mietjump", 1000)  # node im MietJUMP-Image
@@ -1583,7 +1586,7 @@ def basis_vorbereiten(k: dict) -> None:
         dateiablage_konfigurieren({})
     g = geheim()
     neu = {}
-    for key, n in (("RC_ADMIN_PASS", 24), ("RC_EIGENTUEMER_PASS", 18), ("DASH_PASS", 18), ("RESTIC_PASSWORD", 32)):
+    for key, n in (("RC_ADMIN_PASS", 24), ("RC_EIGENTUEMER_PASS", 18), ("DASH_PASS", 18), ("LEITSTAND_PASS", 18), ("RESTIC_PASSWORD", 32)):
         if not g.get(key):
             neu[key] = zufall(n)
     for key, w in neu.items():
@@ -1593,9 +1596,15 @@ def basis_vorbereiten(k: dict) -> None:
         h = run(["docker", "run", "--rm", "-i", "caddy:2.10", "caddy", "hash-password"], eingabe=g["DASH_PASS"] + "\n").stdout.strip().splitlines()[-1]
         geheim_setzen("DASH_PASS_HASH", h)
         g = geheim()
+    if not g.get("LEITSTAND_PASS_HASH") or neu.get("LEITSTAND_PASS"):
+        h = run(["docker", "run", "--rm", "-i", "caddy:2.10", "caddy", "hash-password"], eingabe=g["LEITSTAND_PASS"] + "\n").stdout.strip().splitlines()[-1]
+        geheim_setzen("LEITSTAND_PASS_HASH", h)
+        g = geheim()
+    besitz_setzen(DATEN / "leitstand", 65534)  # Leitstand-Container laeuft als nobody
     # .env fuer docker compose (Interpolation): Konfiguration plus die noetigen Geheimnisse
     compose_env = {kk: vv for kk, vv in k.items()}
     compose_env["DASH_PASS_HASH"] = g["DASH_PASS_HASH"].replace("$", "$$")
+    compose_env["LEITSTAND_PASS_HASH"] = g["LEITSTAND_PASS_HASH"].replace("$", "$$")
     compose_env["RC_ADMIN_PASS"] = g["RC_ADMIN_PASS"]
     schreibe_env(BASIS / ".env", compose_env, "Fuer docker compose, vom Doktor erzeugt.")
 
@@ -1658,6 +1667,16 @@ def rocketchat_einrichten(k: dict, defs: dict) -> dict:
     rci["eigentuemer_benutzer"] = eig_name
     rci["eigentuemer_id"] = rc.benutzer_anlegen(eig_name, k.get("EIGENTUEMER_NAME", "Eigentuemer"), g["RC_EIGENTUEMER_PASS"], ["user", "admin"],
                                                 k.get("ACME_EMAIL"))
+    # Weitere Menschen im Team (konfig TEAM_BENUTZER, Rocket.Chat-Benutzernamen mit Komma): duerfen mit den
+    # Agenten schreiben, sind aber nicht Eigentuemer (keine Freigaben per Telegram, im Leitstand nur lesen).
+    rci["team_ids"] = []
+    for name in [x.strip() for x in k.get("TEAM_BENUTZER", "").split(",") if x.strip()]:
+        u = rc.benutzer(name)
+        if u:
+            rci["team_ids"].append(u["_id"])
+        else:
+            logbuch(f"Team-Benutzer {name} nicht gefunden", ["in Rocket.Chat anlegen, dann doktor abgleich"], "warnung")
+    team_namen = [x.strip() for x in k.get("TEAM_BENUTZER", "").split(",") if x.strip()]
     fehlgeschlagen = []
     for slug, d in defs.items():
         try:
@@ -1683,19 +1702,61 @@ def rocketchat_einrichten(k: dict, defs: dict) -> dict:
             logbuch(f"Rocket.Chat-Konto fuer {slug} nicht eingerichtet", [str(e)[:300]], "fehler")
     defs = {s_: d_ for s_, d_ in defs.items() if s_ not in fehlgeschlagen}
     alle_bots = list(defs.keys())
-    rci["raeume"]["team"] = rc.raum("team", [eig_name] + alle_bots, privat=True, thema="Ganzes Team. Agenten antworten hier nur, wenn du sie mit @Name ansprichst.")
+    rci["raeume"]["team"] = rc.raum("team", [eig_name] + team_namen + alle_bots, privat=True, thema="Ganzes Team. Agenten antworten hier nur, wenn du sie mit @Name ansprichst.")
     for slug, d in defs.items():
         raum = rci["bots"][slug]["raum"]
-        rci["raeume"][raum] = rc.raum(raum, [eig_name, slug], privat=True,
+        rci["raeume"][raum] = rc.raum(raum, [eig_name, slug] + ([] if d.get("telegram") else team_namen), privat=True,
                                       thema=f"Arbeitsraum von {d.get('name', slug)}. Hier antwortet {d.get('name', slug)} ohne @-Erwaehnung.")
         for weitere in ((d.get("rocketchat") or {}).get("weitere_raeume") or []):
             if weitere != "team":
-                rci["raeume"][weitere] = rc.raum(weitere, [eig_name, slug], privat=True)
+                rci["raeume"][weitere] = rc.raum(weitere, [eig_name, slug] + ([] if d.get("telegram") else team_namen), privat=True)
     zustand_speichern(z)
     return rci
 
 
+def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:
+    """Konfiguration (Agenten, Raeume) fuer den Leitstand und sein Rocket.Chat-Token (als Eigentuemer).
+    Antworten aus dem Leitstand erscheinen im Chat als Nachricht des Eigentuemers."""
+    (DATEN / "leitstand").mkdir(parents=True, exist_ok=True)
+    bots = {}
+    for s, d in defs.items():
+        b = (rci.get("bots") or {}).get(s) or {}
+        rid = (rci.get("raeume") or {}).get(b.get("raum", ""))
+        if b.get("user_id") and rid:
+            bots[s] = {"name": d.get("name", s), "rolle": d.get("rolle", ""), "emoji": d.get("emoji", "🤖"),
+                       "raum": b["raum"], "rid": rid, "user_id": b["user_id"]}
+    sicher_schreiben(DATEN / "leitstand" / "konfig.json", json.dumps(
+        {"domain": k.get("DOMAIN", ""), "firma": k.get("FIRMA", ""), "bots": bots}, ensure_ascii=False, indent=1))
+    besitz_setzen(DATEN / "leitstand", 65534)
+    g = geheim()
+    try:
+        rc = RocketChat()
+        if rc.token_gueltig(g.get("LEITSTAND_RC_USER_ID", ""), g.get("LEITSTAND_RC_TOKEN", "")):
+            return
+        kopf = rc.anmelden(rci.get("eigentuemer_benutzer", ""), g["RC_EIGENTUEMER_PASS"])
+        rc.api("POST", "users.removePersonalAccessToken", {"tokenName": "leitstand"}, kopf)
+        s_, d_ = rc.api("POST", "users.generatePersonalAccessToken", {"tokenName": "leitstand", "bypassTwoFactor": True}, kopf)
+        if s_ != 200 or not d_.get("success"):
+            raise Fehler(f"Token nicht erzeugt: {d_.get('error', s_)}")
+        geheim_setzen("LEITSTAND_RC_USER_ID", kopf["X-User-Id"])
+        geheim_setzen("LEITSTAND_RC_TOKEN", d_["token"])
+        g = geheim()
+        schreibe_env(GEHEIM_DIR / "leitstand.env", {"LEITSTAND_RC_USER_ID": g["LEITSTAND_RC_USER_ID"],
+                                                     "LEITSTAND_RC_TOKEN": g["LEITSTAND_RC_TOKEN"]},
+                     "Rocket.Chat-Zugang des Leitstands (Konto des Eigentuemers), nur root")
+        compose("up", "-d", "--force-recreate", "leitstand", check=False, timeout=300)
+        logbuch("Leitstand-Zugang zu Rocket.Chat neu ausgestellt", [], "aufbau")
+    except Exception as e:  # noqa: BLE001  Leitstand darf das Ausrollen nie blockieren
+        logbuch("Leitstand-Zugang zu Rocket.Chat fehlt", [str(e)[:200], "Antworten aus dem Leitstand gehen erst wieder, "
+                "wenn das Passwort des Eigentuemers in Rocket.Chat dem in geheim.env entspricht."], "warnung")
+
+
 def startseite_schreiben(k: dict, defs: dict, check_ergebnis: list | None = None) -> None:
+    if check_ergebnis is not None:
+        (DATEN / "leitstand").mkdir(parents=True, exist_ok=True)
+        sicher_schreiben(DATEN / "leitstand" / "status.json", json.dumps(
+            {"zeit": jetzt().isoformat(), "pruefungen": [{"status": s, "pruefung": n, "detail": t} for s, n, t in check_ergebnis]},
+            ensure_ascii=False, indent=1))
     d = k.get("DOMAIN", "")
     karten = "".join(
         f"<div class='karte'><div class='e'>{x.get('emoji', '🤖')}</div><b>{x.get('name', s)}</b><span>{x.get('rolle', '')}</span>"
@@ -1717,7 +1778,8 @@ footer{{color:var(--grau);font-size:.85rem;margin-top:32px}}
 <h1>Dein Agenten-Team</h1><p>Server {d}. Stand {jetzt():%d.%m.%Y %H:%M}.</p>
 <div class="links">
 <a href="https://chat.{d}"><b>Team-Chat</b><span>Rocket.Chat, ein Raum je Agent</span></a>
-<a href="https://miet.{d}/anmelden"><b>MietJUMP</b><span>Mietverwaltung, Freigaben</span></a>
+{f'<a href="https://miet.{d}/anmelden"><b>MietJUMP</b><span>Mietverwaltung, Freigaben</span></a>' if (BASIS / "mietjump-quelle" / "Dockerfile").exists() else ''}
+<a href="https://{d}/"><b>Leitstand</b><span>Entscheidungen der Agenten, fürs Handy</span></a>
 <a href="https://dash.{d}/vera/cockpit.html"><b>Bestands-Cockpit</b><span>Mietstand, Rueckstaende, offene Entscheidungen</span></a>
 <a href="https://dash.{d}/"><b>Dashboards</b><span>alles, was die Agenten veroeffentlichen</span></a>
 </div>
@@ -1867,6 +1929,7 @@ def alle_ausrollen(k: dict, defs: dict, erzwingen_rc: bool = False) -> list:
             logbuch(f"{s}: Profil nicht gerendert", [str(e)[:300]], "fehler")
     compose_agenten_schreiben(defs, k)
     compose("up", "-d", "--remove-orphans", timeout=1800)
+    leitstand_einrichten(k, defs, rci)
     neu = [s for s in defs if f"agent-{s}" not in laufend]
     for s in geaendert:
         if f"agent-{s}" in laufend:
@@ -1907,7 +1970,7 @@ def cmd_installieren(a):
         compose("build", *bauen, timeout=1800)
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         mietjump_zugaenge(k, defs)  # vor dem ersten Start: an 0.0.0.0 startet MietJUMP nur mit Eigentuemer-Zugang
-    compose("up", "-d", "--remove-orphans", "caddy", "mongo", "rocketchat", "dateien",
+    compose("up", "-d", "--remove-orphans", "caddy", "mongo", "rocketchat", "dateien", "leitstand",
             *(["mietjump"] if (BASIS / "mietjump-quelle" / "Dockerfile").exists() else []),
             *(["meridian"] if k.get("MODELL_ANBIETER") == "meridian" else []), timeout=1800)
     schritte.append("feste Dienste gestartet")
@@ -1962,7 +2025,7 @@ def pruefungen(mit_modell: bool) -> list:
     defs = agenten_definitionen()
     erg = []
     st = _container_status()
-    feste = ["agenten-caddy-1", "agenten-mongo-1", "agenten-rocketchat-1", "agenten-dateien-1"]
+    feste = ["agenten-caddy-1", "agenten-mongo-1", "agenten-rocketchat-1", "agenten-dateien-1", "agenten-leitstand-1"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         feste.append("agenten-mietjump-1")
     if k.get("MODELL_ANBIETER") == "meridian":
@@ -2196,7 +2259,7 @@ def cmd_reparieren(a):
     # 1. gestoppte oder fehlende Container
     kaputt = [n for n in rot if n.startswith(("agenten-", "agent-"))]
     if kaputt:
-        compose("up", "-d", "--remove-orphans", "caddy", "mongo", "rocketchat", "dateien",
+        compose("up", "-d", "--remove-orphans", "caddy", "mongo", "rocketchat", "dateien", "leitstand",
                 *(["mietjump"] if (BASIS / "mietjump-quelle" / "Dockerfile").exists() else []), timeout=900)
         for b in alle_ausrollen(k, defs):
             massnahmen.append(b)
@@ -2273,7 +2336,8 @@ def cmd_zugangsdaten(a):
     """Zeigt dem Eigentuemer seine Zugaenge EINMAL im Terminal (nicht im Chat weitergeben)."""
     k, g = konfig(), geheim()
     z = zustand().get("rocketchat", {})
-    print(f"Startseite + Dashboards: https://{k['DOMAIN']}  Benutzer {k.get('DASH_BENUTZER', 'team')}  Passwort {g.get('DASH_PASS')}")
+    print(f"Leitstand (entscheiden): https://{k['DOMAIN']}  Benutzer {k.get('LEITSTAND_INHABER', 'inhaber')}  Passwort {g.get('LEITSTAND_PASS')}")
+    print(f"Leitstand lesen + Dashboards: https://{k['DOMAIN']}  https://dash.{k['DOMAIN']}  Benutzer {k.get('DASH_BENUTZER', 'team')}  Passwort {g.get('DASH_PASS')}")
     print(f"Team-Chat: https://chat.{k['DOMAIN']}  Benutzer {z.get('eigentuemer_benutzer')}  Passwort {g.get('RC_EIGENTUEMER_PASS')}")
     print(f"MietJUMP: https://miet.{k['DOMAIN']}/anmelden  Schluessel {g.get('MIETJUMP_EIGENTUEMER_TOKEN')}")
 
