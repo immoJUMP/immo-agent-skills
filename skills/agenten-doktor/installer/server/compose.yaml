@@ -31,6 +31,8 @@ services:
       ACME_EMAIL: ${ACME_EMAIL:-}
       DASH_BENUTZER: ${DASH_BENUTZER:-team}
       DASH_PASS_HASH: ${DASH_PASS_HASH:?DASH_PASS_HASH fehlt}
+      INHABER_BENUTZER: ${LEITSTAND_INHABER:-inhaber}
+      INHABER_PASS_HASH: ${LEITSTAND_PASS_HASH:?LEITSTAND_PASS_HASH fehlt}
     volumes:
       - ./installer/caddy:/etc/caddy:ro
       - ./daten/start:/srv/start:ro
@@ -85,6 +87,29 @@ services:
       retries: 40
       start_period: 60s
     networks: [web, chatdb, agenten]
+
+  # Leitstand fuers Handy: Entscheidungskarten der Agenten (installer/leitstand/api.py).
+  # Nur im Netz "web": Agenten erreichen ihn nicht, nur ueber Caddy mit Anmeldung.
+  leitstand:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/api.py"]
+    user: "65534:65534"
+    read_only: true
+    environment:
+      INHABER_BENUTZER: ${LEITSTAND_INHABER:-inhaber}
+      RC_URL: http://rocketchat:3000
+    env_file:
+      - path: ./geheim/leitstand.env
+        required: false
+    volumes:
+      - ./installer/leitstand:/app:ro
+      - ./daten/leitstand:/daten
+    deploy:
+      resources:
+        limits: { memory: 256m }
+    networks: [web]
 
   dateien:
     image: nginx:1.27-alpine

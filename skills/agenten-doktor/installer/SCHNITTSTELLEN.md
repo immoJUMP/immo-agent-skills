@@ -63,7 +63,7 @@ HERMES_IMAGE=docker.io/nousresearch/hermes-agent:v0.22.2
 FIRMA=...                            # für Platzhalter im Wissens-Repo
 DEMO_DATEN=ja                        # nur Testserver: MietJUMP-Testdaten und Testauszüge für Vera
 ```
-Optional: `MODELL_KLEIN`, `DASH_BENUTZER` (Standard `team`), `RESTIC_REPOSITORY`, `MELDE_TELEGRAM_CHAT`
+Optional: `MODELL_KLEIN`, `DASH_BENUTZER` (Standard `team`), `RESTIC_REPOSITORY`, `LEITSTAND_INHABER` (Anmeldename des Inhabers im Leitstand, Standard `inhaber`), `TEAM_BENUTZER` (weitere Menschen als Rocket.Chat-Benutzernamen mit Komma: dürfen mit den Agenten schreiben und sind in allen Agenten-Räumen, entscheiden im Leitstand aber nicht), `MELDE_TELEGRAM_CHAT`
 (Chat-ID einer Telegram-Gruppe für Störungsmeldungen, z. B. `-5440882231`; der Doktor-Bot muss Mitglied sein.
 Bestätigungscodes gehen weiter nur an `EIGENTUEMER_TELEGRAM_ID`, nie in die Gruppe). `HERMES_CONFIG_VERSION`
 setzt `doktor aktualisieren`. `EIGENTUEMER_TELEGRAM_ID` weglassen, solange sie unbekannt ist (nie `0`):
