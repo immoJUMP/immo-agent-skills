@@ -459,6 +459,8 @@ GESPERRTE_WERKZEUGE = [
     "code_execution", "image_gen", "tts", "clarify", "computer_use", "connections", "kanban",
     "context_engine", "moa", "x_search", "video", "video_gen", "yuanbao", "a2a", "cronjob",
     "homeassistant", "spotify",
+    # Kein Weg nach draussen: das Agenten-Netz hat keinen Internetzugang, Web-Werkzeuge waeren nur Fehlerquellen
+    "web",
 ]
 
 
