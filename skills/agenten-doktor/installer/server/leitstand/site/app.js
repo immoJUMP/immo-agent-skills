@@ -105,14 +105,38 @@ function blase(art, e) {
   d.append(s, document.createTextNode(e.text)); return d;
 }
 
+// Entwurfskarte: zeigt, was die Postfach-Wache als Entwurf in Gmail abgelegt hat. Senden macht ein Mensch in Gmail.
+function entwurfBauen(e) {
+  const el = document.createElement("article"); el.className = "karte entwurf";
+  const kopf = document.createElement("div"); kopf.className = "kopf";
+  const marke = document.createElement("span"); marke.className = "marke"; marke.textContent = "ENTWURF";
+  const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${e.emoji} ${e.agent_name}`;
+  const al = document.createElement("span"); al.className = "alter"; al.textContent = alter(e.zeit);
+  kopf.append(marke, ag, al);
+  const t = document.createElement("h3"); t.className = "titel"; t.textContent = e.betreff || "(ohne Betreff)";
+  const an = document.createElement("p"); an.className = "vorgang";
+  an.textContent = `An ${e.an} · ` + (e.grund === "antwort-an-absender" ? `Antwort an den Absender (DMARC ${e.dmarc})` : "Adresse von der festen Liste");
+  const text = document.createElement("pre"); text.className = "entwurftext"; text.textContent = e.text;
+  const fuss = document.createElement("div"); fuss.className = "fuss";
+  const a = document.createElement("a"); a.href = "https://mail.google.com/mail/#drafts"; a.target = "_blank"; a.rel = "noopener";
+  a.textContent = "In Gmail prüfen und senden";
+  fuss.append(a, document.createTextNode(` · Prüfsumme ${e.pruefsumme.slice(0, 12)}`));
+  el.append(kopf, t, an, text, fuss);
+  return el;
+}
+
 function zeichnen() {
   if (!lage) return;
-  const liste = filter === "offen" ? lage.offen : lage.erledigt;
+  const entwuerfe = lage.entwuerfe || [];
+  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : entwuerfe;
   const ziel = $("#karten"); ziel.textContent = "";
-  liste.forEach(k => ziel.append(karteBauen(k)));
+  liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : karteBauen(k)));
+  $("#anzahl-entwuerfe").textContent = entwuerfe.length;
   const h = $("#hinweis");
   const zeilen = [];
-  if (!liste.length) zeilen.push(filter === "offen" ? "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich." : "Noch keine beantworteten Karten in den letzten 14 Tagen.");
+  if (!liste.length) zeilen.push({ offen: "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich.",
+    erledigt: "Noch keine beantworteten Karten in den letzten 14 Tagen.",
+    entwuerfe: "Keine Entwürfe in den letzten 14 Tagen." }[filter]);
   if (!lage.rc_bereit) zeilen.push("Antworten ist gerade nur im Team-Chat möglich (Zugang des Leitstands fehlt).");
   if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
   h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;

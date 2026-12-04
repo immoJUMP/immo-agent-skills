@@ -618,6 +618,8 @@ def cmd_entwurf(g, a):
     print(f"Betreff: {betreff}")
     if thread_id:
         print(f"Antwort auf Nachricht {a.antwort_auf} im Thread {thread_id}.")
+    if antwort.get("pruefsumme"):
+        print(f"Karte im Leitstand, Prüfsumme {antwort['pruefsumme'][:12]}.")
     print("Nicht gesendet. Prüfen und Senden macht ein Mensch in Gmail.")
     for h in hinweise:
         print("Hinweis: " + h)

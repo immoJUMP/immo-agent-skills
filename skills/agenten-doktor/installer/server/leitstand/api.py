@@ -168,8 +168,29 @@ def lage_bauen() -> dict:
     except (OSError, ValueError):
         status = {}
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
-            "offen": offen, "erledigt": erledigt, "team": team, "status": status, "fehler": fehler,
+            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
+
+
+def entwuerfe_lesen(bots: dict) -> list:
+    """Karten der Postfach-Wache (daten/leitstand/entwuerfe/*.json): genau das, was in Gmail als Entwurf liegt."""
+    grenze = time.time() - TAGE * 86400
+    liste = []
+    for f in (DATEN / "entwuerfe").glob("*.json"):
+        try:
+            if f.stat().st_mtime < grenze:
+                continue
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        b = bots.get(d.get("agent"), {})
+        liste.append({"id": str(d.get("entwurf_id", f.stem))[:80], "agent": d.get("agent", ""),
+                      "agent_name": b.get("name", d.get("agent", "")), "emoji": b.get("emoji", "✉️"),
+                      "an": str(d.get("an", ""))[:200], "betreff": str(d.get("betreff", ""))[:300],
+                      "text": str(d.get("text", ""))[:4000], "dmarc": d.get("dmarc", ""),
+                      "grund": d.get("empfaenger_grund", ""), "pruefsumme": str(d.get("pruefsumme", ""))[:64],
+                      "zeit": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()})
+    return sorted(liste, key=lambda x: x["zeit"], reverse=True)[:40]
 
 
 def lage(frisch: bool = False) -> dict:

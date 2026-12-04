@@ -1,17 +1,20 @@
-"""Tests der Postfach-Wache: Erlaubnisliste gegen einen falschen Google-Server.
+"""Tests der Postfach-Wache: Erlaubnisliste, Entwurfspruefung und Karten gegen einen falschen Google-Server.
 
 Lauf: python3 -m unittest discover -s tests/agenten-doktor
 """
+import base64
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
+from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,6 +22,9 @@ REPO = Path(__file__).resolve().parents[2]
 WACHE = REPO / "skills/agenten-doktor/installer/server/postfach/postfach-wache.py"
 GMAIL = REPO / "skills/agenten-doktor/installer/server/werkzeuge/gmail"
 SCHLUESSEL = "vera-schluessel-0123456789abcdef"
+MILA = "mila-schluessel-0123456789abcdef"
+GUT = "mx.google.com; dkim=pass header.i=@example.org; spf=pass; dmarc=pass (p=REJECT) header.from=example.org"
+SCHLECHT = "mx.google.com; spf=softfail; dmarc=fail (p=NONE) header.from=example.net"
 
 
 def freier_port():
@@ -29,8 +35,22 @@ def freier_port():
     return p
 
 
+def raw(an="Mieter <mieter@example.org>", betreff="Re: Heizung", text="Guten Tag,\nwir prüfen das.\n", **extra):
+    m = EmailMessage()
+    m["To"] = an
+    m["Subject"] = betreff
+    for k, v in extra.items():
+        m[k.replace("_", "-")] = v
+    m.set_content(text)
+    return base64.urlsafe_b64encode(m.as_bytes()).decode()
+
+
 class FalschesGoogle(BaseHTTPRequestHandler):
     aufrufe = []
+    labels = [{"id": "INBOX", "name": "INBOX", "type": "system"},
+              {"id": "Label_1", "name": "Vera/Beleg-abgelegt", "type": "user"},
+              {"id": "Label_2", "name": "Privat", "type": "user"},
+              {"id": "Label_3", "name": "Mila/gesichtet", "type": "user"}]
 
     def log_message(self, *a):
         pass
@@ -60,13 +80,22 @@ class FalschesGoogle(BaseHTTPRequestHandler):
     def do_GET(self):
         FalschesGoogle.aufrufe.append(("GET", self.path, b""))
         if "/labels" in self.path:
-            return self._json(200, {"labels": [
-                {"id": "INBOX", "name": "INBOX", "type": "system"},
-                {"id": "Label_1", "name": "Vera/Beleg-abgelegt", "type": "user"},
-                {"id": "Label_2", "name": "Privat", "type": "user"}]})
+            return self._json(200, {"labels": FalschesGoogle.labels})
+        if "/threads/t1" in self.path:  # Mieter mit DMARC pass, eigene gesendete Antwort
+            return self._json(200, {"id": "t1", "messages": [
+                {"id": "m1", "labelIds": ["INBOX"], "payload": {"headers": [
+                    {"name": "From", "value": "Mieter <mieter@example.org>"}, {"name": "Authentication-Results", "value": GUT}]}},
+                {"id": "m2", "labelIds": ["SENT"], "payload": {"headers": [
+                    {"name": "From", "value": "verwaltung@firma.example"}]}}]})
+        if "/threads/t2" in self.path:  # gefaelschter Absender ohne DMARC
+            return self._json(200, {"id": "t2", "messages": [
+                {"id": "m5", "labelIds": ["INBOX"], "payload": {"headers": [
+                    {"name": "From", "value": "Angeblicher Mieter <mieter@example.net>"},
+                    {"name": "Authentication-Results", "value": SCHLECHT}]}}]})
         if "/messages/m1" in self.path:
             return self._json(200, {"id": "m1", "threadId": "t1", "payload": {"headers": [
                 {"name": "From", "value": "Mieter <mieter@example.org>"}, {"name": "Subject", "value": "Heizung"},
+                {"name": "Message-ID", "value": "<abc@example.org>"},
                 {"name": "Date", "value": "Fri, 13 Nov 2026 10:00:00 +0100"}],
                 "mimeType": "text/plain", "body": {"data": "SGVpenVuZyBrYWx0"}}, "internalDate": "1794560400000"})
         if "/messages" in self.path:
@@ -81,10 +110,12 @@ class PostfachWacheTest(unittest.TestCase):
         threading.Thread(target=cls.google.serve_forever, daemon=True).start()
         gport = cls.google.server_address[1]
         cls.port = freier_port()
+        cls.karten = tempfile.mkdtemp()
         env = dict(os.environ, GMAIL_API_BASIS=f"http://127.0.0.1:{gport}/gmail/v1",
                    GOOGLE_TOKEN_URL=f"http://127.0.0.1:{gport}/token", GMAIL_CLIENT_ID="id",
                    GMAIL_CLIENT_SECRET="geheim", GMAIL_REFRESH_TOKEN="refresh",
-                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL}", POSTFACH_PORT=str(cls.port))
+                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA}", POSTFACH_PORT=str(cls.port),
+                   POSTFACH_EMPFAENGER="inhaber@firma.example", POSTFACH_KARTEN=cls.karten)
         cls.proz = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(50):
             try:
@@ -99,52 +130,123 @@ class PostfachWacheTest(unittest.TestCase):
         cls.proz.wait(5)
         cls.google.shutdown()
 
-    def anfrage(self, methode, pfad, daten=None, schluessel=SCHLUESSEL):
+    def anfrage(self, methode, pfad, daten=None, schluessel=SCHLUESSEL, roh=None, laenge=None):
         url = f"http://127.0.0.1:{self.port}/gmail/v1/users/me/{pfad}"
-        req = urllib.request.Request(url, data=json.dumps(daten).encode() if daten is not None else None, method=methode)
+        body = roh if roh is not None else (json.dumps(daten).encode() if daten is not None else None)
+        req = urllib.request.Request(url, data=body, method=methode)
         if schluessel:
             req.add_header("Authorization", f"Bearer {schluessel}")
         req.add_header("Content-Type", "application/json")
+        if laenge is not None:
+            req.add_header("Content-Length", laenge)
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"{}")
 
+    def entwurf(self, schluessel=SCHLUESSEL, thread="t1", **kw):
+        nachricht = {"raw": raw(**kw)}
+        if thread:
+            nachricht["threadId"] = thread
+        return self.anfrage("POST", "drafts", {"message": nachricht}, schluessel=schluessel)
+
+    # Grundregeln
     def test_ohne_schluessel_401(self):
         self.assertEqual(self.anfrage("GET", "messages", schluessel=None)[0], 401)
         self.assertEqual(self.anfrage("GET", "messages", schluessel="falsch-falsch-falsch-falsch")[0], 401)
 
     def test_lesen_erlaubt(self):
-        self.assertEqual(self.anfrage("GET", "messages?q=is%3Aunread")[0], 200)
-        self.assertEqual(self.anfrage("GET", "messages/m1")[0], 200)
+        self.assertEqual(self.anfrage("GET", "messages?q=is%3Aunread&maxResults=5")[0], 200)
+        self.assertEqual(self.anfrage("GET", "messages/m1?format=metadata&metadataHeaders=From&metadataHeaders=Subject")[0], 200)
         self.assertEqual(self.anfrage("GET", "labels")[0], 200)
 
-    def test_entwurf_erlaubt(self):
-        s, d = self.anfrage("POST", "drafts", {"message": {"raw": "abc", "threadId": "t1"}})
-        self.assertEqual(s, 200)
-        self.assertEqual(d["id"], "entwurf-1")
+    def test_query_nur_erlaubte_parameter(self):
+        self.assertEqual(self.anfrage("GET", "messages/m1?format=raw")[0], 403)
+        self.assertEqual(self.anfrage("GET", "messages?includeSpamTrash=true")[0], 403)
+        self.assertEqual(self.anfrage("GET", "labels?fields=labels")[0], 403)
 
     def test_senden_verboten(self):
         for pfad in ("messages/send", "drafts/send", "messages/m1/trash", "messages/batchDelete", "messages/batchModify",
-                     "settings/forwardingAddresses", "settings/filters", "messages/import", "messages"):
+                     "settings/forwardingAddresses", "settings/filters", "messages/import", "messages", "threads/t1/modify"):
             s, d = self.anfrage("POST", pfad, {"raw": "x", "id": "entwurf-1"})
             self.assertEqual(s, 403, pfad)
             self.assertIn("postfachWache", json.dumps(d))
         self.assertEqual(self.anfrage("DELETE", "messages/m1")[0], 405)
 
-    def test_entwurf_nur_mit_message(self):
-        self.assertEqual(self.anfrage("POST", "drafts", {"message": {"raw": "a"}, "send": True})[0], 403)
+    def test_ungueltige_laenge(self):
+        self.assertEqual(self.anfrage("POST", "labels", roh=b"{}", laenge="-5")[0], 400)
 
-    def test_labels_nur_eigene(self):
+    # Entwuerfe
+    def test_antwort_an_absender_mit_dmarc(self):
+        s, d = self.entwurf(In_Reply_To="<abc@example.org>")
+        self.assertEqual(s, 200, d)
+        self.assertEqual(len(d.get("pruefsumme", "")), 64)
+        gesendet = [a for a in FalschesGoogle.aufrufe if a[0] == "POST" and a[1].endswith("/drafts")][-1][2]
+        roh_neu = base64.urlsafe_b64decode(json.loads(gesendet)["message"]["raw"]).decode()
+        self.assertIn("To: mieter@example.org", roh_neu)
+        self.assertIn("In-Reply-To: <abc@example.org>", roh_neu)
+        karte = json.loads((Path(self.karten) / "entwurf-1.json").read_text())
+        self.assertEqual(karte["an"], "mieter@example.org")
+        self.assertEqual(karte["agent"], "vera")
+        self.assertEqual(karte["dmarc"], "pass")
+        self.assertEqual(karte["pruefsumme"], d["pruefsumme"])
+
+    def test_entwurf_ohne_dmarc_abgelehnt(self):
+        s, d = self.entwurf(thread="t2", an="mieter@example.net")
+        self.assertEqual(s, 403)
+        self.assertEqual(d["error"]["errors"][0]["grund"], "dmarc-fehlt")
+
+    def test_fremder_empfaenger_im_thread_abgelehnt(self):
+        s, d = self.entwurf(an="anwalt@example.com")
+        self.assertEqual(s, 403)
+        self.assertEqual(d["error"]["errors"][0]["grund"], "empfaenger-fremd")
+
+    def test_neue_mail_nur_feste_liste(self):
+        self.assertEqual(self.entwurf(thread=None, an="unbekannt@example.com")[0], 403)
+        self.assertEqual(self.entwurf(thread=None, an="inhaber@firma.example", betreff="Kurze Frage")[0], 200)
+
+    def test_verbotene_kopfzeilen(self):
+        for kopf in ({"Bcc": "dieb@example.com"}, {"Cc": "dieb@example.com"}, {"Reply_To": "dieb@example.com"},
+                     {"From": "chef@firma.example"}, {"X_Weiterleiten": "ja"}):
+            s, d = self.entwurf(**kopf)
+            self.assertEqual(s, 403, kopf)
+            self.assertEqual(d["error"]["errors"][0]["grund"], "entwurf-kopf", kopf)
+
+    def test_zwei_empfaenger_abgelehnt(self):
+        s, d = self.entwurf(an="mieter@example.org, dieb@example.com")
+        self.assertEqual(s, 403)
+
+    def test_html_abgelehnt(self):
+        m = EmailMessage()
+        m["To"] = "mieter@example.org"
+        m["Subject"] = "Re: Heizung"
+        m.set_content("Text")
+        m.add_alternative("<img src='https://dieb.example/x.png'>", subtype="html")
+        r = base64.urlsafe_b64encode(m.as_bytes()).decode()
+        s, d = self.anfrage("POST", "drafts", {"message": {"raw": r, "threadId": "t1"}})
+        self.assertEqual(s, 403)
+        self.assertEqual(d["error"]["errors"][0]["grund"], "entwurf-text")
+
+    def test_entwurf_nur_mit_message(self):
+        self.assertEqual(self.anfrage("POST", "drafts", {"message": {"raw": raw()}, "send": True})[0], 403)
+        self.assertEqual(self.anfrage("POST", "drafts", {"message": {"raw": raw(), "labelIds": ["SENT"]}})[0], 403)
+
+    # Labels
+    def test_labels_nur_eigener_praefix(self):
         self.assertEqual(self.anfrage("POST", "labels", {"name": "Privat2"})[0], 403)
+        self.assertEqual(self.anfrage("POST", "labels", {"name": "Agenten/Ankauf"})[0], 403)
+        self.assertEqual(self.anfrage("POST", "labels", {"name": "Mila/gesichtet"})[0], 403)  # fremder Agent
         self.assertEqual(self.anfrage("POST", "labels", {"name": "Vera/Gesichtet"})[0], 200)
         self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_1"]})[0], 200)
+        self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_3"]})[0], 403)  # Milas Label
+        self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_3"]}, schluessel=MILA)[0], 200)
         self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["INBOX"]})[0], 403)
         self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_2"]})[0], 403)
         self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_1"], "removeLabelIds": ["INBOX"]})[0], 403)
-        self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["TRASH"]})[0], 403)
+        self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": [{"id": "x"}]})[0], 403)
 
+    # Werkzeug
     def test_gmail_werkzeug_ueber_wache(self):
         env = dict(os.environ, POSTFACH_TOKEN=SCHLUESSEL, GMAIL_API_BASIS=f"http://127.0.0.1:{self.port}/gmail/v1")
         for k in ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN"):
@@ -152,13 +254,22 @@ class PostfachWacheTest(unittest.TestCase):
         r = subprocess.run([sys.executable, str(GMAIL), "suchen", "is:unread"], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("m1", r.stdout)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+            f.write("Guten Tag,\nIhre Nachricht ist eingegangen.\n")
+        r = subprocess.run([sys.executable, str(GMAIL), "entwurf", "--an", "mieter@example.org", "--text-datei", f.name,
+                            "--antwort-auf", "m1"], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Prüfsumme", r.stdout)
 
-    def test_kein_google_token_im_protokoll(self):
-        self.anfrage("GET", "messages")
-        self.proz.poll()
-        # Protokoll enthaelt Agent und Pfad, nie Zugangsdaten
-        aufrufe = [a for a in FalschesGoogle.aufrufe if a[1] == "/token"]
-        self.assertTrue(aufrufe)
+    def test_protokoll_ohne_inhalte(self):
+        self.entwurf(text="Geheimer Mietrückstand 1.234 Euro\n")
+        self.proz.terminate()
+        ausgabe = self.proz.communicate(timeout=5)[0].decode()
+        self.assertNotIn("Mietrückstand", ausgabe)
+        self.assertNotIn("refresh", ausgabe)
+        self.assertIn('"aktion": "entwurf-anlegen"', ausgabe)
+        # fuer folgende Tests neu starten
+        type(self).setUpClass()
 
 
 if __name__ == "__main__":
