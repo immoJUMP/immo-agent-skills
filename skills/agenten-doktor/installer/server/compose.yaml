@@ -154,6 +154,7 @@ services:
         required: false
     volumes:
       - ./installer/postfach:/app:ro
+      - ./daten/leitstand/entwuerfe:/karten
     networks: [agenten, ausgang]
 
   meridian:

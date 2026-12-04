@@ -44,7 +44,7 @@ HILFE = f"""\
 google-anmeldung: Gmail-Zugang für die Agenten einrichten (läuft auf dem Mac des Doktors).
 
 Aufruf:
-  google-anmeldung.py [client_secret_XXX.json] [--projekt NAME] [--kein-browser]
+  google-anmeldung.py [client_secret_XXX.json] [--postfach ADRESSE] [--projekt NAME] [--kein-browser]
 
 Ablauf:
   1. Client-ID und Client-Secret kommen aus der heruntergeladenen JSON-Datei eines
@@ -54,7 +54,8 @@ Ablauf:
   2. Der Standardbrowser öffnet die Google-Anmeldung. Melde dich mit dem Postfach an,
      das die Agenten lesen sollen, und setze alle Haken.
   3. Das Refresh-Token landet nur im Schlüsselbund (Konto <projekt>/gmail-refresh-token),
-     nie in der Ausgabe. Ein Testaufruf zeigt danach die verbundene Adresse.
+     nie in der Ausgabe. Ein Testaufruf zeigt danach die verbundene Adresse. Mit --postfach
+     wird nur gespeichert, wenn genau dieses Konto angemeldet ist (Schutz vor dem falschen Postfach).
   Danach auf den Server: doktor-lokal.sh geheimnis-senden <root@host> gmail-refresh-token
   GMAIL_REFRESH_TOKEN, ebenso gmail-client-id und gmail-client-secret.
 
@@ -210,7 +211,7 @@ def profil_adresse(access_token):
         raise Fehler(f"Testaufruf an Gmail fehlgeschlagen ({e.reason}).")
 
 
-def anmelden(datei, projekt, browser=True):
+def anmelden(datei, projekt, browser=True, postfach=None):
     if not shutil.which("security"):
         raise Fehler("Der Befehl security fehlt. Dieser Helfer läuft nur auf dem Mac (Schlüsselbund).")
     cid, geheim = client_laden(datei, projekt)
@@ -230,6 +231,7 @@ def anmelden(datei, projekt, browser=True):
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
+        **({"login_hint": postfach} if postfach else {}),
     })
     print("Anmeldeseite (öffnet sich im Standardbrowser, sonst Adresse selbst öffnen):")
     print(url)
@@ -271,9 +273,14 @@ def anmelden(datei, projekt, browser=True):
     if erteilt and fehlend:
         raise Fehler(f"Nicht alle Berechtigungen erteilt, es fehlt: {', '.join(fehlend)}. "
                      "Bitte erneut starten und alle Haken setzen. Nichts gespeichert.")
+    adresse = profil_adresse(access)
+    # Falsches Konto (z. B. das private Postfach des Geschaeftsfuehrers) gar nicht erst speichern.
+    if postfach and adresse.lower() != postfach.lower():
+        raise Fehler(f"Angemeldet als {adresse}, erwartet war {postfach}. Nichts gespeichert. "
+                     "Bitte erneut starten und das richtige Konto wählen.")
     kc_schreiben(projekt, "gmail-refresh-token", refresh)
     print(f"Refresh-Token im Schlüsselbund gespeichert (Dienst {KC_DIENST}, Konto {projekt}/gmail-refresh-token).")
-    print(f"Verbunden mit: {profil_adresse(access)}")
+    print(f"Verbunden mit: {adresse}")
     print()
     print(HINWEIS_PRODUKTION)
     return 0
@@ -288,11 +295,14 @@ def main(argv=None):
     p.add_argument("datei", nargs="?")
     p.add_argument("--projekt", default=os.environ.get("DOKTOR_PROJEKT", "agenten"))
     p.add_argument("--kein-browser", action="store_true")
+    p.add_argument("--postfach")
     try:
         a = p.parse_args(argv)
         if not re.match(r"^[A-Za-z0-9._-]+$", a.projekt):
             raise Aufruffehler(f"ungültiger Projektname {a.projekt!r}")
-        return anmelden(a.datei, a.projekt, browser=not a.kein_browser)
+        if a.postfach and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", a.postfach):
+            raise Aufruffehler(f"ungültige Adresse {a.postfach!r}")
+        return anmelden(a.datei, a.projekt, browser=not a.kein_browser, postfach=a.postfach)
     except Aufruffehler as e:
         print(f"Falscher Aufruf: {e}. Hilfe: google-anmeldung.py -h", file=sys.stderr)
         return 2

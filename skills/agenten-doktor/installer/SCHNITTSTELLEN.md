@@ -99,11 +99,20 @@ Umgebung: `AGENT_SLUG`, `DASH_BASIS_URL`, `WEBDAV_ZUGANG` (eigener Zugang, gilt 
 ### Postfach-Wache (Dienst `postfach`, Port 8090, nur im Netz `agenten`)
 Haelt den Google-Refresh-Token, **kein Agent bekommt ihn**. Jeder Agent mit Werkzeug gmail bekommt
 nur `POSTFACH_TOKEN` (eigener Schluessel) und `GMAIL_API_BASIS=http://postfach:8090/gmail/v1`.
-Erlaubnisliste: lesen (messages, Anhaenge, labels, drafts, profile), Entwurf anlegen (`POST drafts`
-nur mit `message`), Labels anlegen nur mit Praefix `Agenten/` oder `<Agentenname>/`, Labels an
-Nachrichten nur hinzufuegen (`addLabelIds` mit eigenen Labels). Alles andere ergibt 403
-(`messages/send`, `drafts/send`, `trash`, `delete`, `batchModify`, `settings/*`, `removeLabelIds`,
-Systemlabels). Jeder Aufruf wird protokolliert (Agent, Methode, Pfad, Status), nie Inhalte.
+Erlaubnisliste je Aktion mit festen Query-Parametern: lesen (messages mit q/maxResults/pageToken/labelIds,
+Nachricht mit format full|metadata|minimal, Anhaenge, labels, drafts, profile; `format=raw` ist verboten),
+Entwurf anlegen, Labels anlegen und setzen nur unter dem eigenen Praefix (`POSTFACH_AGENT_PRAEFIXE`,
+Standard `<Name>/`, z. B. `Vera/`). Alles andere ergibt 403 (`messages/send`, `drafts/send`, `trash`,
+`delete`, `batchModify`, `settings/*`, `removeLabelIds`, Systemlabels, fremde Labels).
+
+**Entwuerfe baut die Wache selbst neu** (der Agent liefert nur Inhalt): genau eine Adresse in `To`,
+nur `text/plain`, nur die Koepfe To, Subject, In-Reply-To, References; Bcc, Cc, Reply-To, From und
+HTML ergeben 403 (`entwurf-kopf`, `entwurf-text`). Empfaenger: in einem Thread nur der Absender einer
+empfangenen Nachricht mit `dmarc=pass` von mx.google.com (`POSTFACH_DMARC_PFLICHT=ja`), sonst 403
+`dmarc-fehlt` bzw. `empfaenger-fremd`; neue Mails ohne Thread nur an `POSTFACH_EMPFAENGER`. Zu jedem
+Entwurf schreibt die Wache eine Karte nach `daten/leitstand/entwuerfe/<id>.json` (an, betreff, text,
+SHA-256-Pruefsumme), der Leitstand zeigt sie unter „Entwürfe“. Antwort an den Agenten enthaelt `pruefsumme`.
+Jeder Aufruf wird protokolliert (Agent, Aktion, Status, Grund), nie Inhalte.
 OAuth-Scope: `gmail.modify` (deckt Lesen, Entwuerfe, Labels; was davon erlaubt ist, entscheidet die Wache).
 
 ### gmail (nur Agenten mit Werkzeug gmail)
