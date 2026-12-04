@@ -5,8 +5,10 @@
 #
 # Netze:
 #   web      Caddy und die Dienste, die Caddy veroeffentlicht
-#   chatdb   nur MongoDB und Rocket.Chat (kein Agent erreicht die Datenbank)
-#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian
+#   chatdb   nur MongoDB und Rocket.Chat (kein Agent erreicht die Datenbank), ohne Internet
+#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian, Postfach-Wache, OHNE Internet
+#   ausgang  nur fuer Dienste, die nach draussen muessen (Meridian zum Modell, Postfach-Wache zu Google).
+#            Agenten haengen nie in diesem Netz: kein Agent hat einen Weg nach draussen.
 #
 # Alle Image-Versionen sind fest. Aktualisieren nur ueber `doktor aktualisieren`.
 
@@ -80,6 +82,8 @@ services:
       OVERWRITE_SETTING_Language: de
       OVERWRITE_SETTING_Site_Name: Agenten-Team
       OVERWRITE_SETTING_Statistics_reporting: "false"
+      # Keine Linkvorschau: Rocket.Chat wuerde sonst URLs aus Agenten-Nachrichten serverseitig abrufen
+      OVERWRITE_SETTING_API_Embed: "false"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/info').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -150,7 +154,7 @@ services:
         required: false
     volumes:
       - ./installer/postfach:/app:ro
-    networks: [agenten]
+    networks: [agenten, ausgang]
 
   meridian:
     image: meridian:lokal
@@ -164,12 +168,13 @@ services:
     deploy:
       resources:
         limits: { memory: 4g }
-    networks: [agenten]
+    networks: [agenten, ausgang]
 
 networks:
   web: {}
-  chatdb: {}
-  agenten: {}
+  chatdb: { internal: true }
+  agenten: { internal: true }
+  ausgang: {}
 
 volumes:
   caddy_daten: {}
