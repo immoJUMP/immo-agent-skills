@@ -210,15 +210,18 @@ Kopplung die ID nicht).
 4. **App auf „In Produktion“ stellen ist Pflicht.** Im Status „Testen“ verfallen
    Anmeldungen nach 7 Tagen, Vera bekommt dann `invalid_grant`.
 5. JSON-Datei nur nach Ja herunterladen (Dateiname nennen). Dann
-   `python3 <Skill-Ordner>/installer/lokal/google-anmeldung.py ~/Downloads/client_secret_….json`
+   `python3 <Skill-Ordner>/installer/lokal/google-anmeldung.py ~/Downloads/client_secret_….json --postfach <adresse>`
    (Aufruf vorher mit `--help` prüfen). Das Skript legt Client-ID und Client-Geheimnis in
    den Schlüsselbund und öffnet die Google-Anmeldung im Standardbrowser. Der Nutzer meldet
    sich mit Veras Postfach an. Die Warnung „Google hat diese App nicht überprüft“ ist bei
    einer eigenen App normal. „Erweitert“, „Weiter“, alle Haken und „Zulassen“ klickt der
    Nutzer selbst. Berechtigung ist `gmail.modify`. Was davon genutzt werden darf, entscheidet
-   die Postfach-Wache auf dem Server: Lesen, Anhänge, Entwürfe und eigene Labels (Präfix
-   `Agenten/` oder `<Agentenname>/`, z. B. `Vera/`). Senden und Löschen lehnt sie ab. Den
-   Google-Token hat nur die Wache, kein Agent. Am Ende zeigt das Skript die verbundene Adresse.
+   die Postfach-Wache auf dem Server: Lesen, Anhänge, Entwürfe und eigene Labels (nur unter dem
+   eigenen Namen, z. B. `Vera/`). Entwürfe nur als reiner Text an genau eine Adresse: den Absender
+   des Threads mit bestandener DMARC-Prüfung oder eine Adresse aus `POSTFACH_EMPFAENGER` in
+   `konfig.env`. Jeder Entwurf erscheint als Karte im Leitstand (Filter „Entwürfe“). Senden und
+   Löschen lehnt sie ab. Den Google-Token hat nur die Wache, kein Agent. Mit `--postfach`
+   speichert das Skript nur, wenn genau dieses Konto angemeldet wurde.
 6. Danach die JSON-Datei nach Ja in den Papierkorb legen, sie enthält das Client-Geheimnis.
 
 **Prüfpunkt:** `doktor-lokal.sh token-pruefen gmail-client-id gmail-client-secret gmail-refresh-token`

@@ -662,12 +662,17 @@ def postfach_konfigurieren(defs: dict) -> bool:
     g = geheim()
     if not g.get("GMAIL_REFRESH_TOKEN"):
         return False
-    zugaenge = [f"{s}:{postfach_schluessel(s)}" for s, d in defs.items() if "gmail" in (d.get("werkzeuge") or [])]
-    praefixe = ",".join(["Agenten/"] + [f"{d.get('name', s)}/" for s, d in defs.items() if "gmail" in (d.get("werkzeuge") or [])])
+    mit_gmail = {s: d for s, d in defs.items() if "gmail" in (d.get("werkzeuge") or [])}
+    zugaenge = [f"{s}:{postfach_schluessel(s)}" for s in mit_gmail]
+    # Jeder Agent setzt nur Labels unter seinem eigenen Namen (Vera/…), nie die eines anderen.
+    praefixe = ",".join(f"{s}:{d.get('name', s)}/" for s, d in mit_gmail.items())
+    # Neue Mails (ohne Thread) nur an diese festen Adressen, kommagetrennt in konfig.env.
+    empfaenger = konfig().get("POSTFACH_EMPFAENGER", "")
     schreibe_env(GEHEIM_DIR / "postfach.env", {
         "GMAIL_CLIENT_ID": g.get("GMAIL_CLIENT_ID", ""), "GMAIL_CLIENT_SECRET": g.get("GMAIL_CLIENT_SECRET", ""),
         "GMAIL_REFRESH_TOKEN": g["GMAIL_REFRESH_TOKEN"], "POSTFACH_ZUGAENGE": ",".join(zugaenge),
-        "POSTFACH_LABEL_PRAEFIXE": praefixe}, "nur fuer die Postfach-Wache")
+        "POSTFACH_AGENT_PRAEFIXE": praefixe, "POSTFACH_EMPFAENGER": empfaenger,
+        "POSTFACH_KARTEN": "/karten"}, "nur fuer die Postfach-Wache")
     return True
 
 
