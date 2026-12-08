@@ -235,6 +235,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
     profile = ["--profile", "meridian"] if k.get("MODELL_ANBIETER") == "meridian" else []
     if geheim().get("GMAIL_REFRESH_TOKEN"):
         profile += ["--profile", "postfach"]
+    if geheim().get("NAHAUS_REFRESH_TOKEN"):
+        profile += ["--profile", "nahaus"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         profile += ["--profile", "mietjump"]
     cmd = ["docker", "compose", "--project-directory", str(BASIS), "-p", "agenten", *compose_dateien(), *profile, *args]
@@ -508,8 +510,12 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
     if "mietjump" in werkzeuge:
         token = geheim().get(f"MIETJUMP_AGENT_TOKEN_{slug.upper().replace('-', '_')}")
         if token:
-            cfg["mcp_servers"] = {"mietjump": {"url": "http://mietjump:8787/mcp", "headers": {"Authorization": f"Bearer {token}"},
-                                               "timeout": 300}}
+            cfg.setdefault("mcp_servers", {})["mietjump"] = {
+                "url": "http://mietjump:8787/mcp", "headers": {"Authorization": f"Bearer {token}"}, "timeout": 300}
+    if "nahaus" in werkzeuge and geheim().get("NAHAUS_REFRESH_TOKEN"):
+        # Der Agent kennt nur seinen Schluessel fuer die Nahaus-Wache, nie die Nahaus-Anmeldung.
+        cfg.setdefault("mcp_servers", {})["nahaus"] = {
+            "url": "http://nahaus:8091/mcp", "headers": {"Authorization": f"Bearer {nahaus_schluessel(slug)}"}, "timeout": 180}
     return cfg
 
 
@@ -673,6 +679,28 @@ def postfach_konfigurieren(defs: dict) -> bool:
         "GMAIL_REFRESH_TOKEN": g["GMAIL_REFRESH_TOKEN"], "POSTFACH_ZUGAENGE": ",".join(zugaenge),
         "POSTFACH_AGENT_PRAEFIXE": praefixe, "POSTFACH_EMPFAENGER": empfaenger,
         "POSTFACH_KARTEN": "/karten"}, "nur fuer die Postfach-Wache")
+    return True
+
+
+def nahaus_schluessel(slug: str) -> str:
+    key = f"NAHAUS_SCHLUESSEL_{slug.upper().replace('-', '_')}"
+    if not geheim().get(key):
+        geheim_setzen(key, zufall(32))
+    return geheim()[key]
+
+
+def nahaus_konfigurieren(defs: dict) -> bool:
+    """Schreibt geheim/nahaus.env (Nahaus-Anmeldung nur hier) und gibt zurueck, ob Nahaus eingerichtet ist."""
+    g = geheim()
+    if not g.get("NAHAUS_REFRESH_TOKEN"):
+        return False
+    mit_nahaus = [s for s, d in defs.items() if "nahaus" in (d.get("werkzeuge") or [])]
+    (DATEN / "nahaus-wache").mkdir(parents=True, exist_ok=True)
+    os.chmod(DATEN / "nahaus-wache", 0o700)
+    schreibe_env(GEHEIM_DIR / "nahaus.env", {
+        "NAHAUS_CLIENT_ID": g.get("NAHAUS_CLIENT_ID", ""), "NAHAUS_REFRESH_TOKEN": g["NAHAUS_REFRESH_TOKEN"],
+        "NAHAUS_ZUGAENGE": ",".join(f"{s}:{nahaus_schluessel(s)}" for s in mit_nahaus),
+        "NAHAUS_ZUSTAND": "/zustand"}, "nur fuer die Nahaus-Wache")
     return True
 
 
@@ -1035,7 +1063,7 @@ def freigabe_noetig(pfade: list) -> str:
     return "fach"
 
 
-BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "veroeffentlichen", "vorschlag", "fallbuch", "browser"}
+BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "nahaus", "veroeffentlichen", "vorschlag", "fallbuch", "browser"}
 PFAD_OK = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß_][A-Za-z0-9ÄÖÜäöüß_. ()+,-]*$")
 
 
@@ -1919,6 +1947,7 @@ def alle_ausrollen(k: dict, defs: dict, erzwingen_rc: bool = False) -> list:
            for s, d in defs.items()):
         mietjump_einrichten(k, defs)
     postfach_konfigurieren(defs)
+    nahaus_konfigurieren(defs)
     ohne_konto = [s for s in defs if s not in (rci.get("bots") or {})]
     if dateiablage_konfigurieren({s: d for s, d in defs.items() if s not in ohne_konto}):
         run(["docker", "exec", "agenten-dateien-1", "nginx", "-s", "reload"], check=False)
@@ -2039,6 +2068,8 @@ def pruefungen(mit_modell: bool) -> list:
         feste.append("agenten-meridian-1")
     if geheim().get("GMAIL_REFRESH_TOKEN"):
         feste.append("agenten-postfach-1")
+    if geheim().get("NAHAUS_REFRESH_TOKEN"):
+        feste.append("agenten-nahaus-1")
     for c in feste + [f"agent-{s}" for s in defs]:
         s, t = st.get(c, ("fehlt", ""))
         if s == "running":
@@ -2069,6 +2100,8 @@ def pruefungen(mit_modell: bool) -> list:
                 erg.append((ROT, f"{s}: MietJUMP-Werkzeuge", "MCP-Verbindung beim Start gescheitert und geparkt (Neustart des Agenten noetig)"))
             elif zeilen:
                 erg.append((GRUEN, f"{s}: MietJUMP-Werkzeuge", zeilen[-1].split("MCP:", 1)[-1].strip()[:80]))
+        if "nahaus" in (defs[s].get("werkzeuge") or []) and not geheim().get("NAHAUS_REFRESH_TOKEN"):
+            erg.append((GELB, f"{s}: Nahaus", "Werkzeug nahaus eingetragen, aber Nahaus noch nicht angemeldet (nahaus-anmeldung.py)"))
         if not (hp / "plugins" / "rocketchat-platform" / "plugin.yaml").exists():
             erg.append((ROT, f"{s}: Rocket.Chat-Plugin", "fehlt im Profil, Agent ist im Chat taub"))
         envd = lies_env(hp / ".env")
@@ -2097,6 +2130,12 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((GRUEN if s_ == 200 else ROT, "Postfach-Wache", f"HTTP {s_}"))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Postfach-Wache", str(e)[:120]))
+    if geheim().get("NAHAUS_REFRESH_TOKEN"):
+        try:
+            s_, _ = http_json("GET", f"http://{container_ip('agenten-nahaus-1')}:8091/gesund", timeout=5)
+            erg.append((GRUEN if s_ == 200 else ROT, "Nahaus-Wache", f"HTTP {s_}"))
+        except Exception as e:  # noqa: BLE001
+            erg.append((ROT, "Nahaus-Wache", str(e)[:120]))
     # WebDAV schreiben und lesen
     try:
         ip = container_ip("agenten-dateien-1")
@@ -2214,6 +2253,8 @@ def stoerung_in_worten(name: str, defs: dict) -> str:
             "agenten-mietjump-1": "MietJUMP ist nicht erreichbar",
             "Postfach-Wache": "die Agenten kommen nicht an das Postfach",
             "agenten-postfach-1": "die Agenten kommen nicht an das Postfach",
+            "Nahaus-Wache": "die Agenten kommen nicht an Nahaus",
+            "agenten-nahaus-1": "die Agenten kommen nicht an Nahaus",
             "Festplatte": "die Festplatte des Servers ist fast voll",
             "Arbeitsspeicher": "der Server hat kaum noch Arbeitsspeicher",
             "Sicherung": "die nächtliche Sicherung läuft seit über drei Tagen nicht"}.get(name, name)

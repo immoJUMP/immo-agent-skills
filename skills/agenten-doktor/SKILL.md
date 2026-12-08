@@ -29,6 +29,7 @@ Verbindlicher Vertrag für Pfade, Befehle und Formate: [installer/SCHNITTSTELLEN
 |---|---|---|
 | Mac | `bash <Skill-Ordner>/installer/lokal/doktor-lokal.sh <befehl>` (im Text kurz `doktor-lokal.sh`) | Schlüsselbund, Hetzner, DNS, Tailscale, SSH, Hochladen |
 | Mac | `python3 <Skill-Ordner>/installer/lokal/google-anmeldung.py` (Optionen: `--help`) | Gmail-Anmeldung |
+| Mac | `python3 <Skill-Ordner>/installer/lokal/nahaus-anmeldung.py` (Optionen: `--help`) | Nahaus-Anmeldung (API-Benutzer) |
 | Mac | `gh` | Wissens-Repo |
 | Chrome | Claude in Chrome (`mcp__claude-in-chrome__*`) | alles Klickbare, siehe [chrome-ablaeufe.md](references/chrome-ablaeufe.md) |
 | Server | `doktor <befehl>`, aufgerufen mit `doktor-lokal.sh ssh root@<host> '<befehl>'` | installieren, check, reparieren, aktualisieren, logbuch |

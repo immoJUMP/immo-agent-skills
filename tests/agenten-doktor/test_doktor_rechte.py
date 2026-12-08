@@ -176,3 +176,40 @@ class RechteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class NahausEinbindungTest(unittest.TestCase):
+    """Nahaus: Agent bekommt nur den Wache-Schluessel als MCP-Eintrag, die Anmeldung bleibt in nahaus.env."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.d = doktor_laden(self.tmp)
+        self.d.logbuch = lambda *a, **k: None
+        self.d.GEHEIM_DIR.mkdir(parents=True, exist_ok=True)
+        self.d.GEHEIM.write_text("NAHAUS_CLIENT_ID=client-1\nNAHAUS_REFRESH_TOKEN=rt-geheim-0123456789\n"
+                                 "MIETJUMP_AGENT_TOKEN_VERA=mj-token\n")
+        self.k = {"MODELL_ANBIETER": "meridian"}
+
+    def cfg(self, werkzeuge):
+        return self.d.hermes_config("vera", {"werkzeuge": werkzeuge}, self.k, {})
+
+    def test_mcp_eintrag_nur_mit_werkzeug_und_anmeldung(self):
+        c = self.cfg(["nahaus", "mietjump"])
+        self.assertEqual(c["mcp_servers"]["nahaus"]["url"], "http://nahaus:8091/mcp")
+        schluessel = self.d.geheim()["NAHAUS_SCHLUESSEL_VERA"]
+        self.assertGreaterEqual(len(schluessel), 24)
+        self.assertEqual(c["mcp_servers"]["nahaus"]["headers"]["Authorization"], f"Bearer {schluessel}")
+        self.assertIn("mietjump", c["mcp_servers"], "MietJUMP bleibt daneben erhalten")
+        self.assertNotIn("rt-geheim", repr(c), "die Nahaus-Anmeldung steht nie in der Agenten-Konfiguration")
+        self.assertNotIn("nahaus", self.cfg(["gmail"]).get("mcp_servers", {}))
+        self.d.GEHEIM.write_text("NAHAUS_CLIENT_ID=client-1\n")
+        self.assertNotIn("nahaus", self.cfg(["nahaus"]).get("mcp_servers", {}))
+
+    def test_nahaus_env_nur_fuer_agenten_mit_werkzeug(self):
+        self.assertTrue(self.d.nahaus_konfigurieren({"vera": {"werkzeuge": ["nahaus"]}, "kurt": {"werkzeuge": []}}))
+        env = self.d.lies_env(self.d.GEHEIM_DIR / "nahaus.env")
+        self.assertEqual(env["NAHAUS_REFRESH_TOKEN"], "rt-geheim-0123456789")
+        self.assertEqual(env["NAHAUS_ZUGAENGE"], f"vera:{self.d.geheim()['NAHAUS_SCHLUESSEL_VERA']}")
+        self.assertEqual(oct((self.d.GEHEIM_DIR / "nahaus.env").stat().st_mode & 0o777), "0o600")
+        self.assertIn("nahaus", self.d.BEKANNTE_WERKZEUGE)

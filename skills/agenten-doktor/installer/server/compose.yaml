@@ -6,8 +6,9 @@
 # Netze:
 #   web      Caddy und die Dienste, die Caddy veroeffentlicht
 #   chatdb   nur MongoDB und Rocket.Chat (kein Agent erreicht die Datenbank), ohne Internet
-#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian, Postfach-Wache, OHNE Internet
-#   ausgang  nur fuer Dienste, die nach draussen muessen (Meridian zum Modell, Postfach-Wache zu Google).
+#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian, Postfach- und Nahaus-Wache, OHNE Internet
+#   ausgang  nur fuer Dienste, die nach draussen muessen (Meridian zum Modell, Postfach-Wache zu Google,
+#            Nahaus-Wache zu mcp.nahaus.de).
 #            Agenten haengen nie in diesem Netz: kein Agent hat einen Weg nach draussen.
 #
 # Alle Image-Versionen sind fest. Aktualisieren nur ueber `doktor aktualisieren`.
@@ -155,6 +156,21 @@ services:
     volumes:
       - ./installer/postfach:/app:ro
       - ./daten/leitstand/entwuerfe:/karten
+    networks: [agenten, ausgang]
+
+  nahaus:
+    # Nahaus-Wache: haelt die Nahaus-Anmeldung (API-Benutzer), ist MCP-Server fuer die Agenten, nur lesende Werkzeuge
+    image: python:3.12-alpine
+    profiles: [nahaus]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/nahaus-wache.py"]
+    env_file:
+      - path: ./geheim/nahaus.env
+        required: false
+    volumes:
+      - ./installer/nahaus:/app:ro
+      - ./daten/nahaus-wache:/zustand
     networks: [agenten, ausgang]
 
   meridian:
