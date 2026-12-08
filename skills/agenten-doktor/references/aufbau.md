@@ -228,6 +228,21 @@ Kopplung die ID nicht).
 zeigt dreimal „vorhanden“ (oder die Namen, die `google-anmeldung.py` nennt). App-Status
 „In Produktion“ per Screenshot belegt.
 
+### Nahaus (wenn der Kunde in Nahaus verwaltet)
+
+1. Der Kunde legt in Nahaus einen eigenen Benutzer mit Rolle „Api Benutzer“ an (Nahaus verbindet nur
+   solche Konten, das eigene Master-Konto wird abgelehnt). Das Passwort bleibt beim Kunden.
+2. `python3 <Skill-Ordner>/installer/lokal/nahaus-anmeldung.py --projekt <projekt>` (vorher `--help`).
+   Der Helfer registriert sich bei mcp.nahaus.de und öffnet die Freigabe. Ein Mensch meldet sich mit
+   dem API-Benutzer an und klickt „Verbinden“. Client-ID und Refresh-Token landen nur im Schlüsselbund,
+   die Ausgabe nennt die Zahl der Werkzeuge und wie viele davon lesend sind.
+3. Beide Werte per Pipe auf den Server (`security find-generic-password … -w | ssh … doktor geheimnis-setzen
+   NAHAUS_CLIENT_ID` bzw. `NAHAUS_REFRESH_TOKEN`), im Wissens-Repo `nahaus` in die `werkzeuge` der
+   Agenten eintragen, `doktor abgleich`. Die Nahaus-Wache startet dann und lässt nur Lesendes durch.
+
+**Prüfpunkt:** `doktor check` zeigt „Nahaus-Wache HTTP 200“, der Agent nennt auf Nachfrage die Zahl
+der Objekte, `docker logs agenten-nahaus-1` zeigt nur Werkzeugnamen.
+
 ## 12. Modellzugang
 
 Bewertung und Kosten: [modelle-und-kosten.md](modelle-und-kosten.md).

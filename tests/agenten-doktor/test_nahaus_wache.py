@@ -1,0 +1,326 @@
+"""Tests der Nahaus-Wache: nur lesende Werkzeuge, Token bleiben in der Wache, Protokoll ohne Inhalte.
+
+Ein falscher Nahaus-MCP (OAuth mit rotierendem Refresh-Token, Antworten als SSE, Werkzeugliste
+in zwei Seiten) steht fuer mcp.nahaus.de.
+
+Lauf: python3 -m unittest discover -s tests/agenten-doktor
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+WACHE = REPO / "skills/agenten-doktor/installer/server/nahaus/nahaus-wache.py"
+VERA = "vera-nahaus-0123456789abcdef0123"
+MILA = "mila-nahaus-0123456789abcdef0123"
+GEHEIM = "Musterstrasse-5-Geheim"
+
+WERKZEUGE_SEITE_1 = [
+    {"name": "nahaus_get_properties", "description": "Immobilien", "inputSchema": {"type": "object"}},
+    {"name": "units_list", "description": "Einheiten", "inputSchema": {"type": "object"}},
+    {"name": "tenants_get", "description": "Mieter", "inputSchema": {"type": "object"}},
+    {"name": "units_create", "description": "Einheit anlegen", "inputSchema": {"type": "object"}},
+    {"name": "properties_update", "description": "Immobilie aendern", "inputSchema": {"type": "object"}},
+    {"name": "auth_login", "description": "Anmeldung", "inputSchema": {"type": "object"}},
+]
+WERKZEUGE_SEITE_2 = [
+    {"name": "properties_find_by_external_id", "description": "Suche", "inputSchema": {"type": "object"}},
+    {"name": "get_bank_accounts", "description": "Konten", "inputSchema": {"type": "object"}},
+    {"name": "readings_add_unit", "description": "Zaehlerstand", "inputSchema": {"type": "object"}},
+    {"name": "properties_import", "description": "Import", "inputSchema": {"type": "object"}},
+    {"name": "transactions_delete", "description": "Loeschen", "inputSchema": {"type": "object"}},
+    {"name": "get_files_with_upload", "description": "liest, sagt aber nicht nur lesend",
+     "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
+]
+SICHTBAR = {"nahaus_get_properties", "units_list", "tenants_get", "properties_find_by_external_id", "get_bank_accounts"}
+
+
+def freier_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class FalschesNahaus(BaseHTTPRequestHandler):
+    aufrufe = []
+    gueltige_refresh = {"rt-1"}
+    zugriff = set()
+    sitzungen = set()
+    zaehler = 0
+    naechster_401 = False
+    sitzung_verfallen = False
+
+    def log_message(self, *a):
+        pass
+
+    def _senden(self, status, roh, typ="application/json", koepfe=None):
+        self.send_response(status)
+        self.send_header("Content-Type", typ)
+        for k, v in (koepfe or {}).items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(roh)))
+        self.end_headers()
+        self.wfile.write(roh)
+
+    def do_POST(self):
+        cls = FalschesNahaus
+        koerper = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/oauth/token":
+            form = dict(urllib.parse.parse_qsl(koerper.decode()))
+            cls.aufrufe.append(("token", form))
+            rt = form.get("refresh_token")
+            if form.get("grant_type") != "refresh_token" or form.get("client_id") != "nahaus-client" \
+                    or rt not in cls.gueltige_refresh:
+                return self._senden(400, b'{"error":"invalid_grant"}')
+            cls.zaehler += 1
+            neu_rt = f"rt-{cls.zaehler + 1}"
+            cls.gueltige_refresh = {neu_rt}  # Rotation: der alte Refresh-Token gilt nicht mehr
+            at = f"at-{cls.zaehler}"
+            cls.zugriff.add(at)
+            return self._senden(200, json.dumps({"access_token": at, "token_type": "Bearer", "expires_in": 3600,
+                                                 "refresh_token": neu_rt}).encode())
+        if self.path != "/":
+            return self._senden(404, b"{}")
+        auth = self.headers.get("Authorization", "")
+        if cls.naechster_401 or auth[7:] not in cls.zugriff:
+            cls.naechster_401 = False
+            return self._senden(401, b"Unauthorized", "text/plain")
+        nachricht = json.loads(koerper)
+        methode = nachricht.get("method")
+        sitzung = self.headers.get("Mcp-Session-Id")
+        cls.aufrufe.append(("mcp", methode, sitzung, nachricht.get("params")))
+        if methode == "initialize":
+            sid = f"sitzung-{len(cls.sitzungen) + 1}"
+            cls.sitzungen.add(sid)
+            antwort = {"jsonrpc": "2.0", "id": nachricht["id"], "result": {
+                "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                "serverInfo": {"name": "nahaus", "version": "1"}}}
+            return self._senden(200, f"event: message\ndata: {json.dumps(antwort)}\n\n".encode(),
+                                "text/event-stream", {"Mcp-Session-Id": sid})
+        if sitzung not in cls.sitzungen or cls.sitzung_verfallen:
+            cls.sitzung_verfallen = False
+            cls.sitzungen.discard(sitzung)
+            return self._senden(404, b'{"error":"session not found"}')
+        if "id" not in nachricht:
+            return self._senden(202, b"")
+        if methode == "tools/list":
+            cursor = (nachricht.get("params") or {}).get("cursor")
+            result = {"tools": WERKZEUGE_SEITE_2} if cursor == "seite-2" else \
+                {"tools": WERKZEUGE_SEITE_1, "nextCursor": "seite-2"}
+        elif methode == "tools/call":
+            p = nachricht["params"]
+            result = {"content": [{"type": "text", "text": f"Ergebnis {p['name']} {json.dumps(p.get('arguments'))}"}]}
+        else:
+            antwort = {"jsonrpc": "2.0", "id": nachricht["id"], "error": {"code": -32601, "message": "unbekannt"}}
+            return self._senden(200, json.dumps(antwort).encode())
+        antwort = {"jsonrpc": "2.0", "id": nachricht["id"], "result": result}
+        # wie echte Server: erst ein Fortschrittsereignis, dann die Antwort
+        roh = (": ping\n\nevent: message\ndata: " + json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
+                                                                 "params": {"progress": 1}})
+               + "\n\nevent: message\ndata: " + json.dumps(antwort) + "\n\n").encode()
+        return self._senden(200, roh, "text/event-stream")
+
+
+class NahausWacheTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.nahaus = ThreadingHTTPServer(("127.0.0.1", 0), FalschesNahaus)
+        threading.Thread(target=cls.nahaus.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.nahaus.shutdown()
+
+    def setUp(self):
+        FalschesNahaus.aufrufe = []
+        FalschesNahaus.gueltige_refresh = {"rt-1"}
+        FalschesNahaus.zugriff = set()
+        FalschesNahaus.sitzungen = set()
+        FalschesNahaus.zaehler = 0
+        self.zustand = tempfile.mkdtemp()
+        self.starten()
+
+    def starten(self, refresh="rt-1"):
+        self.port = freier_port()
+        basis = f"http://127.0.0.1:{self.nahaus.server_address[1]}"
+        env = dict(os.environ, NAHAUS_CLIENT_ID="nahaus-client", NAHAUS_REFRESH_TOKEN=refresh,
+                   NAHAUS_ZUGAENGE=f"vera:{VERA},mila:{MILA},kurz:abc", NAHAUS_MCP_URL=basis + "/",
+                   NAHAUS_TOKEN_URL=basis + "/oauth/token", NAHAUS_ZUSTAND=self.zustand,
+                   NAHAUS_PORT=str(self.port))
+        self.proc = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{self.port}/gesund", timeout=1)
+                return
+            except Exception:
+                time.sleep(0.05)
+        self.fail("Wache startet nicht")
+
+    def stoppen(self):
+        self.proc.terminate()
+        out, _ = self.proc.communicate(timeout=5)
+        return out
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.stoppen()
+
+    def rpc(self, methode, params=None, schluessel=VERA, nid=1, roh=None):
+        koerper = roh if roh is not None else json.dumps(
+            {"jsonrpc": "2.0", "method": methode, **({"id": nid} if nid is not None else {}),
+             **({"params": params} if params is not None else {})}).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=koerper, method="POST", headers={
+            "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+            **({"Authorization": f"Bearer {schluessel}"} if schluessel else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                roh = r.read()
+                return r.status, (json.loads(roh) if roh else None)
+        except urllib.error.HTTPError as e:
+            roh = e.read()
+            try:
+                return e.code, json.loads(roh)
+            except ValueError:
+                return e.code, roh
+
+    def werkzeuge(self, schluessel=VERA):
+        s, a = self.rpc("tools/list", {}, schluessel)
+        self.assertEqual(s, 200, a)
+        return {t["name"] for t in a["result"]["tools"]}
+
+    # ---------- Zugang ----------
+
+    def test_gesund_ohne_schluessel(self):
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/gesund", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+
+    def test_ohne_oder_mit_falschem_schluessel_401(self):
+        self.assertEqual(self.rpc("tools/list", {}, schluessel=None)[0], 401)
+        self.assertEqual(self.rpc("tools/list", {}, schluessel="falsch" * 6)[0], 401)
+        self.assertEqual(self.rpc("tools/list", {}, schluessel="abc")[0], 401, "zu kurze Schluessel gelten nicht")
+        self.assertFalse([a for a in FalschesNahaus.aufrufe if a[0] == "mcp"])
+
+    def test_initialize_lokal_und_benachrichtigung(self):
+        s, a = self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "hermes", "version": "1"}})
+        self.assertEqual(s, 200)
+        self.assertEqual(a["result"]["serverInfo"]["name"], "nahaus-wache")
+        self.assertEqual(a["result"]["protocolVersion"], "2025-06-18")
+        self.assertIn("tools", a["result"]["capabilities"])
+        self.assertIn("nur lesend", a["result"]["instructions"])
+        s, a = self.rpc("notifications/initialized", nid=None)
+        self.assertEqual(s, 202)
+        self.assertEqual(self.rpc("ping", {})[1]["result"], {})
+
+    def test_get_und_batch_abgelehnt(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", headers={"Authorization": f"Bearer {VERA}"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(e.exception.code, 405)
+        s, a = self.rpc(None, roh=json.dumps([{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]).encode())
+        self.assertEqual(s, 400)
+
+    # ---------- nur lesen ----------
+
+    def test_liste_zeigt_nur_lesende_werkzeuge_aller_seiten(self):
+        self.assertEqual(self.werkzeuge(), SICHTBAR)
+        listen = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/list"]
+        self.assertEqual(len(listen), 2, "beide Seiten der Werkzeugliste werden geholt")
+
+    def test_lesendes_werkzeug_wird_weitergereicht(self):
+        s, a = self.rpc("tools/call", {"name": "units_list", "arguments": {"propertyId": 7}}, nid=42)
+        self.assertEqual(s, 200, a)
+        self.assertEqual(a["id"], 42)
+        self.assertIn('Ergebnis units_list {"propertyId": 7}', a["result"]["content"][0]["text"])
+        rufe = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
+        self.assertEqual(len(rufe), 1)
+        self.assertTrue(rufe[0][2].startswith("sitzung-"), "Aufruf in einer Nahaus-Sitzung")
+
+    def test_schreibende_und_fremde_werkzeuge_gesperrt(self):
+        for name in ("units_create", "properties_update", "readings_add_unit", "properties_import",
+                     "transactions_delete", "auth_login", "get_files_with_upload", "get_gibt_es_nicht"):
+            s, a = self.rpc("tools/call", {"name": name, "arguments": {"x": GEHEIM}})
+            self.assertEqual(s, 200, name)
+            self.assertIn("error", a, name)
+            self.assertIn("gesperrt", a["error"]["message"], name)
+        rufe = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
+        self.assertEqual(rufe, [], "nichts Schreibendes erreicht Nahaus")
+
+    def test_andere_methoden_unbekannt(self):
+        for m in ("resources/list", "prompts/get", "sampling/createMessage", "tools/delete"):
+            s, a = self.rpc(m, {})
+            self.assertEqual(a["error"]["code"], -32601, m)
+
+    # ---------- Token und Sitzung ----------
+
+    def test_refresh_rotation_wird_gespeichert_und_nach_neustart_genutzt(self):
+        self.werkzeuge()
+        datei = Path(self.zustand) / "token.json"
+        self.assertTrue(datei.exists())
+        self.assertEqual(oct(datei.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(datei.read_text())["refresh_token"], "rt-2")
+        self.stoppen()
+        self.starten(refresh="rt-1")  # Umgebung hat noch den alten, ungueltigen Token
+        self.assertEqual(self.werkzeuge(), SICHTBAR)
+        letzte = [a[1]["refresh_token"] for a in FalschesNahaus.aufrufe if a[0] == "token"][-1]
+        self.assertEqual(letzte, "rt-2")
+
+    def test_neue_anmeldung_ersetzt_gespeicherten_token(self):
+        self.werkzeuge()  # Zustand mit rt-2
+        self.stoppen()
+        FalschesNahaus.gueltige_refresh = {"rt-neu"}  # neue Anmeldung beim Doktor
+        self.starten(refresh="rt-neu")
+        self.assertEqual(self.werkzeuge(), SICHTBAR)
+
+    def test_401_von_nahaus_erneuert_token_einmal(self):
+        self.werkzeuge()
+        FalschesNahaus.naechster_401 = True
+        s, a = self.rpc("tools/call", {"name": "tenants_get", "arguments": {}})
+        self.assertIn("result", a)
+
+    def test_verfallene_sitzung_wird_neu_aufgebaut(self):
+        self.werkzeuge()
+        FalschesNahaus.sitzung_verfallen = True
+        s, a = self.rpc("tools/call", {"name": "tenants_get", "arguments": {}})
+        self.assertIn("result", a)
+        self.assertGreaterEqual(len([x for x in FalschesNahaus.aufrufe if x[0] == "mcp" and x[1] == "initialize"]), 2)
+
+    def test_abgelaufene_anmeldung_klare_meldung(self):
+        FalschesNahaus.gueltige_refresh = set()
+        s, a = self.rpc("tools/list", {})
+        self.assertIn("error", a)
+        self.assertIn("Doktor", a["error"]["message"])
+
+    # ---------- Protokoll ----------
+
+    def test_protokoll_ohne_inhalte_und_ohne_token(self):
+        self.werkzeuge()
+        self.rpc("tools/call", {"name": "units_list", "arguments": {"q": GEHEIM}})
+        self.rpc("tools/call", {"name": "units_create", "arguments": {"q": GEHEIM}})
+        self.rpc("tools/call", {"name": "x" * 500, "arguments": {}})
+        out = self.stoppen()
+        for verboten in (GEHEIM, "rt-1", "rt-2", "at-1", VERA, "x" * 100):
+            self.assertNotIn(verboten, out)
+        zeilen = [json.loads(z) for z in out.splitlines() if z.startswith("{") and '"aktion"' in z]
+        self.assertIn({"agent": "vera", "aktion": "werkzeug", "werkzeug": "units_list", "status": 200},
+                      [{k: z[k] for k in ("agent", "aktion", "werkzeug", "status")} for z in zeilen])
+        self.assertIn({"agent": "vera", "aktion": "gesperrt", "werkzeug": "units_create", "status": 403},
+                      [{k: z[k] for k in ("agent", "aktion", "werkzeug", "status")} for z in zeilen])
+
+
+if __name__ == "__main__":
+    unittest.main()

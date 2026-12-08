@@ -36,6 +36,8 @@ GMAIL = os.path.join(WERKZEUGE, "gmail")
 VEROEFFENTLICHEN = os.path.join(WERKZEUGE, "veroeffentlichen")
 VORSCHLAG = os.path.join(WERKZEUGE, "vorschlag")
 ANMELDUNG = os.path.join(INSTALLER, "lokal", "google-anmeldung.py")
+NAHAUS_ANMELDUNG = os.path.join(INSTALLER, "lokal", "nahaus-anmeldung.py")
+NAHAUS_WACHE = os.path.join(INSTALLER, "server", "nahaus", "nahaus-wache.py")
 
 ZUGRIFF = "ya29.test-zugriff"
 REFRESH_NEU = "1//0test-refresh-nie-ausgeben-4711"
@@ -1155,7 +1157,7 @@ class GoogleAnmeldungTest(GoogleServerMixin, unittest.TestCase):
 
 class TexteTest(unittest.TestCase):
     def test_keine_gedankenstriche_und_ausfuehrbar(self):
-        for pfad in (GMAIL, VEROEFFENTLICHEN, VORSCHLAG, ANMELDUNG):
+        for pfad in (GMAIL, VEROEFFENTLICHEN, VORSCHLAG, ANMELDUNG, NAHAUS_ANMELDUNG, NAHAUS_WACHE):
             with open(pfad, encoding="utf-8") as f:
                 text = f.read()
             self.assertNotIn("\u2013", text, pfad)

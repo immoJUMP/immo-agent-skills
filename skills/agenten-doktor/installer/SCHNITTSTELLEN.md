@@ -115,6 +115,20 @@ SHA-256-Pruefsumme), der Leitstand zeigt sie unter „Entwürfe“. Antwort an d
 Jeder Aufruf wird protokolliert (Agent, Aktion, Status, Grund), nie Inhalte.
 OAuth-Scope: `gmail.modify` (deckt Lesen, Entwuerfe, Labels; was davon erlaubt ist, entscheidet die Wache).
 
+### Nahaus-Wache (Dienst `nahaus`, Port 8091, Netze `agenten` und `ausgang`)
+Haelt die Nahaus-Anmeldung (`NAHAUS_CLIENT_ID`, `NAHAUS_REFRESH_TOKEN` des API-Benutzers, aus
+`nahaus-anmeldung.py`), **kein Agent bekommt sie**. Fuer die Agenten ist sie ein MCP-Server
+(Streamable HTTP, Antworten als JSON) unter `http://nahaus:8091/mcp`. Jeder Agent mit Werkzeug `nahaus`
+bekommt in seiner Hermes-Konfiguration den Eintrag `mcp_servers.nahaus` mit eigenem Schluessel
+(`NAHAUS_SCHLUESSEL_<SLUG>` in `geheim.env`). Die Wache reicht an mcp.nahaus.de nur **lesende**
+Werkzeuge durch: Name beginnt mit `nahaus_get_` oder `get_` oder endet auf `_list`, `_get`, `_get_all`,
+`_find_by_external_id`, Nahaus markiert es nicht als schreibend oder zerstoerend, kein `auth_*`, `*login*`,
+`*token*`. Alles andere fehlt in `tools/list`, ein `tools/call` darauf ergibt einen JSON-RPC-Fehler
+„gesperrt“ und erreicht Nahaus nie. Rotiert Nahaus den Refresh-Token, speichert die Wache ihn in
+`daten/nahaus-wache/token.json` (0600) und nutzt ihn weiter, bis per `geheimnis-setzen` eine neue
+Anmeldung kommt. Protokoll je Aufruf: Agent, Aktion, Werkzeugname, Status, nie Argumente oder Ergebnisse.
+Compose-Profil `nahaus` startet, sobald `NAHAUS_REFRESH_TOKEN` in `geheim.env` steht.
+
 ### gmail (nur Agenten mit Werkzeug gmail)
 ```
 gmail suchen "<gmail-suchanfrage>" [--max 20]      # Liste: id, Datum, Absender, Betreff, Anhaenge
