@@ -101,6 +101,16 @@ HTML_M2 = (
     "<script>alert(1)</script></body></html>"
 )
 
+HTML_M3 = (
+    "<div><span style=\"color:#212121\">Guten Tag, die Antworten stehen rot im Text.</span></div>"
+    "<div>Gasabschlag ab 01.10.?<br><span style=\"font-family:Arial; color: #ee0000\">"
+    "Antwort Verwaltung: 120 Euro, <b>schon am 10.11. gemeldet</b></span></div>"
+    "<div><font color=\"green\">erledigt</font> <span style=\"background-color:red\">nur Hintergrund</span></div>"
+    "<div><span style=\"color:rgb(70, 120, 134)\">Signatur gedeckt</span> "
+    "<a style=\"color:blue\" href=\"https://hv.example.test\">Webseite</a></div>"
+    "<div><span style=\"color:red\"> </span><span style=\"color:red\"><span style=\"color:#e03e2d\">doppelt rot</span></span></div>"
+)
+
 
 def nachrichten():
     return {
@@ -146,6 +156,35 @@ def nachrichten():
                     {"name": "Content-Type", "value": "text/html; charset=ISO-8859-1"},
                 ],
                 "body": {"data": b64(HTML_M2.encode("latin-1", errors="strict"))},
+            },
+        },
+        "m3": {
+            "id": "m3", "threadId": "t3", "labelIds": ["INBOX"],
+            "internalDate": ms(2026, 12, 8, 19, 4),
+            "payload": {
+                "mimeType": "text/html", "filename": "",
+                "headers": [{"name": "From", "value": "Verkaeufer <v@verkauf.example.test>"},
+                            {"name": "Subject", "value": "Abschlaege"},
+                            {"name": "Content-Type", "value": "text/html; charset=UTF-8"}],
+                "body": {"data": b64(HTML_M3.encode())},
+            },
+        },
+        "m4": {
+            "id": "m4", "threadId": "t4", "labelIds": ["INBOX"],
+            "internalDate": ms(2026, 12, 8, 19, 5),
+            "payload": {
+                "mimeType": "multipart/alternative", "filename": "",
+                "headers": [{"name": "From", "value": "Verkaeufer <v@verkauf.example.test>"},
+                            {"name": "Subject", "value": "Abschlaege mit Klartext"}],
+                "body": {"size": 0},
+                "parts": [
+                    {"mimeType": "text/plain", "filename": "",
+                     "headers": [{"name": "Content-Type", "value": "text/plain; charset=UTF-8"}],
+                     "body": {"data": b64("Gasabschlag ab 01.10.?\nAntwort Verwaltung: 120 Euro".encode())}},
+                    {"mimeType": "text/html", "filename": "",
+                     "headers": [{"name": "Content-Type", "value": "text/html; charset=UTF-8"}],
+                     "body": {"data": b64(HTML_M3.encode())}},
+                ],
             },
         },
     }
@@ -392,6 +431,28 @@ class GmailTest(GoogleServerMixin, unittest.TestCase):
         self.assertIn("Betreff: Dringend: Zahlung prüfen", r.stdout)
         for rest in ("<p>", "color: red", "alert(1)", "‮"):
             self.assertNotIn(rest, r.stdout)
+
+    def test_lesen_markiert_farbigen_text(self):
+        r = self.gmail("lesen", "m3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = r.stdout[r.stdout.index("<<<MAILTEXT"):r.stdout.index("MAILTEXT>>>")]
+        self.assertIn("[rot]Antwort Verwaltung: 120 Euro, schon am 10.11. gemeldet[/rot]", text)
+        self.assertIn("[grün]erledigt[/grün]", text)
+        self.assertIn("[rot]doppelt rot[/rot]", text)
+        self.assertEqual(text.count("[rot]"), 2, "leere und verschachtelte Farbe nur einmal markieren")
+        for nicht in ("[blau]", "nur Hintergrund[/", "Signatur gedeckt[/", "[schwarz]"):
+            self.assertNotIn(nicht, text)
+        self.assertIn("Farbige Stellen sind mit [rot]", r.stdout)
+
+    def test_lesen_nimmt_html_wenn_nur_dort_farben_stehen(self):
+        r = self.gmail("lesen", "m4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[rot]Antwort Verwaltung: 120 Euro", r.stdout)
+
+    def test_hilfe_verbietet_abschneiden(self):
+        r = self.gmail("-h")
+        self.assertIn("ungekürzt", r.stdout)
+        self.assertIn("head", r.stdout)
 
     def test_lesen_unbekannte_und_ungueltige_id(self):
         r = self.gmail("lesen", "m404")

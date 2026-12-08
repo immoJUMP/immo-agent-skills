@@ -40,7 +40,10 @@ Aufruf:
   gmail suchen "<gmail-suchanfrage>" [--max 20]
       Trefferliste: id, Datum, Absender, Betreff, Anhänge.
   gmail lesen <nachricht-id>
-      Kopf, Text (Klartext) und Liste der Anhänge.
+      Kopf, Text (Klartext) und Liste der Anhänge. Farbig markierter Text (zum Beispiel
+      Antworten in Rot) steht zwischen [rot] und [/rot].
+      Lies jede Mail ungekürzt: kein head, tail oder cut hinter gmail lesen, mehrere Mails
+      nacheinander einzeln lesen. Fehlt am Ende die Zeile MAILTEXT>>>, hast du nicht alles gesehen.
   gmail anhaenge <nachricht-id> <zielordner> [--nur-pdf]
       Speichert die Anhänge und gibt je Zeile einen Pfad aus.
   gmail entwurf --an <adresse> --betreff "<betreff>" --text-datei <datei> [--antwort-auf <nachricht-id>]
@@ -201,6 +204,68 @@ def _dekodieren(roh, zeichensatz):
         return roh.decode("utf-8", errors="replace")
 
 
+_FARBNAMEN = {
+    "red": (255, 0, 0), "darkred": (139, 0, 0), "crimson": (220, 20, 60), "firebrick": (178, 34, 34),
+    "orange": (255, 165, 0), "darkorange": (255, 140, 0), "green": (0, 128, 0), "darkgreen": (0, 100, 0),
+    "lime": (0, 255, 0), "limegreen": (50, 205, 50), "blue": (0, 0, 255), "darkblue": (0, 0, 139),
+    "navy": (0, 0, 128), "purple": (128, 0, 128), "magenta": (255, 0, 255), "fuchsia": (255, 0, 255),
+}
+_LEER = {"br", "img", "hr", "meta", "input", "wbr", "col", "area", "base", "link", "source"}
+
+
+def _rgb(wert):
+    wert = (wert or "").strip().lower().rstrip(";").strip()
+    if wert in _FARBNAMEN:
+        return _FARBNAMEN[wert]
+    m = re.fullmatch(r"#([0-9a-f]{3}|[0-9a-f]{6})", wert)
+    if m:
+        h = m.group(1)
+        h = "".join(c * 2 for c in h) if len(h) == 3 else h
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    m = re.fullmatch(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,[^)]*)?\)", wert)
+    if m:
+        return tuple(min(255, int(x)) for x in m.groups())
+    return None
+
+
+def farbname(wert):
+    """Signalfarbe als deutsches Wort, sonst None. Grau, Schwarz und gedeckte Töne zählen nicht."""
+    rgb = _rgb(wert)
+    if not rgb:
+        return None
+    r, g, b = (x / 255 for x in rgb)
+    hoch, tief = max(r, g, b), min(r, g, b)
+    hell = (hoch + tief) / 2
+    if hoch == tief or not 0.15 <= hell <= 0.85:
+        return None
+    satt = (hoch - tief) / (1 - abs(2 * hell - 1))
+    if satt < 0.5:
+        return None
+    d = hoch - tief
+    if hoch == r:
+        ton = 60 * (((g - b) / d) % 6)
+    elif hoch == g:
+        ton = 60 * ((b - r) / d + 2)
+    else:
+        ton = 60 * ((r - g) / d + 4)
+    for grenze, name in ((15, "rot"), (45, "orange"), (65, "gelb"), (170, "grün"),
+                         (260, "blau"), (345, "violett"), (361, "rot")):
+        if ton < grenze:
+            return name
+    return None
+
+
+def _textfarbe(tag, attrs):
+    """Textfarbe eines Elements aus style="color: ..." oder <font color>. Hintergrund zählt nicht."""
+    a = dict(attrs)
+    m = re.search(r"(?:^|;)\s*color\s*:\s*([^;]+)", a.get("style") or "", re.I)
+    if m:
+        return farbname(m.group(1))
+    if tag == "font" and a.get("color"):
+        return farbname(a["color"])
+    return None
+
+
 class _HtmlText(HTMLParser):
     BLOCK = {"p", "div", "table", "tr", "ul", "ol", "blockquote", "section", "article",
              "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "pre"}
@@ -210,8 +275,20 @@ class _HtmlText(HTMLParser):
         self.teile = []
         self.ignorieren = 0
         self.link = None
+        self.stapel = []  # (tag, gesetzte Farbe oder None)
+
+    def _farbe(self):
+        return next((f for _t, f in reversed(self.stapel) if f), None)
 
     def handle_starttag(self, tag, attrs):
+        if tag not in _LEER:
+            farbe = _textfarbe(tag, attrs) if tag != "a" else None
+            neu = farbe if farbe and farbe != self._farbe() else None
+            if neu:
+                if self._farbe():
+                    self.teile.append(f"[/{self._farbe()}]")
+                self.teile.append(f"[{neu}]")
+            self.stapel.append((tag, neu))
         if tag in ("script", "style"):
             self.ignorieren += 1
         elif tag == "br":
@@ -228,8 +305,22 @@ class _HtmlText(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
+        if tag not in _LEER:
+            self.handle_endtag(tag)
+
+    def _schliessen(self, tag):
+        idx = next((i for i in range(len(self.stapel) - 1, -1, -1) if self.stapel[i][0] == tag), None)
+        if idx is None:
+            return
+        while len(self.stapel) > idx:
+            _t, farbe = self.stapel.pop()
+            if farbe:
+                self.teile.append(f"[/{farbe}]")
+                if self._farbe():
+                    self.teile.append(f"[{self._farbe()}]")
 
     def handle_endtag(self, tag):
+        self._schliessen(tag)
         if tag in ("script", "style"):
             self.ignorieren = max(0, self.ignorieren - 1)
         elif tag in self.BLOCK:
@@ -243,9 +334,18 @@ class _HtmlText(HTMLParser):
             self.teile.append(data)
 
     def text(self):
+        while self.stapel:
+            self._schliessen(self.stapel[-1][0])
         roh = "".join(self.teile)
+        # leere Markierungen weg, direkt aneinanderstoßende gleicher Farbe zusammenziehen
+        for _ in range(3):
+            roh = re.sub(r"\[(\w+)\](\s*)\[/\1\]", r"\2", roh)
+            roh = re.sub(r"\[/(\w+)\](\s*)\[\1\]", r"\2", roh)
         zeilen = [re.sub(r"[ \t ]+", " ", z).strip() for z in roh.split("\n")]
         return re.sub(r"\n{3,}", "\n\n", "\n".join(zeilen)).strip()
+
+
+_FARBMARKE = re.compile(r"\[(rot|orange|gelb|grün|blau|violett)\]")
 
 
 def html_zu_text(html_text):
@@ -439,12 +539,12 @@ class Gmail:
                 html_teile.append(lesen(teil))
 
         lauf(nachricht.get("payload") or {})
-        if any(t.strip() for t in klar):
+        html_text = html_zu_text("\n".join(html_teile)) if html_teile else ""
+        # Klartext bevorzugt, außer nur die HTML-Fassung trägt Farbmarkierungen (dort stehen oft Antworten)
+        if any(t.strip() for t in klar) and not _FARBMARKE.search(html_text):
             text = "\n\n".join(t.strip("\n") for t in klar)
-        elif html_teile:
-            text = html_zu_text("\n".join(html_teile))
         else:
-            text = ""
+            text = html_text
         return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -514,6 +614,8 @@ def cmd_lesen(g, a):
     print("<<<MAILTEXT")
     print(_entschaerfen(text).rstrip("\n") or "(kein Text)")
     print("MAILTEXT>>>")
+    if _FARBMARKE.search(text):
+        print("Farbige Stellen sind mit [rot] … [/rot] usw. markiert (Farbe aus der Mail, oft Antworten im Zitat).")
     if gekuerzt:
         print(f"(Text nach {MAX_TEXT} Zeichen gekürzt.)")
     return 0
