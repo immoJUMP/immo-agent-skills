@@ -402,7 +402,8 @@ def agenten_definitionen() -> dict:
         r = {}
         if (a / "rechte.yaml").exists():
             r = yaml.safe_load((a / "rechte.yaml").read_text(encoding="utf-8")) or {}
-        d["rechte"] = {"lesen": r.get("lesen") or [], "vorschlagen": r.get("vorschlagen") or []}
+        d["rechte"] = {"lesen": r.get("lesen") or [], "vorschlagen": r.get("vorschlagen") or [],
+                       "nahaus_schreiben": nahaus_muster(r.get("nahaus_schreiben"))}
         d["ordner"] = a
         defs[slug] = d
     return defs
@@ -689,6 +690,16 @@ def nahaus_schluessel(slug: str) -> str:
     return geheim()[key]
 
 
+NAHAUS_MUSTER = re.compile(r"^[A-Za-z0-9_.*-]{1,100}$")
+
+
+def nahaus_muster(liste) -> list:
+    """Muster fuer freigegebene Nahaus-Schreibwerkzeuge aus rechte.yaml (nahaus_schreiben). Ungueltiges faellt weg."""
+    if not isinstance(liste, list):
+        return []
+    return sorted({str(m) for m in liste if NAHAUS_MUSTER.match(str(m)) and str(m).strip("*")})
+
+
 def nahaus_konfigurieren(defs: dict) -> bool:
     """Schreibt geheim/nahaus.env (Nahaus-Anmeldung nur hier) und gibt zurueck, ob Nahaus eingerichtet ist."""
     g = geheim()
@@ -700,6 +711,8 @@ def nahaus_konfigurieren(defs: dict) -> bool:
     schreibe_env(GEHEIM_DIR / "nahaus.env", {
         "NAHAUS_CLIENT_ID": g.get("NAHAUS_CLIENT_ID", ""), "NAHAUS_REFRESH_TOKEN": g["NAHAUS_REFRESH_TOKEN"],
         "NAHAUS_ZUGAENGE": ",".join(f"{s}:{nahaus_schluessel(s)}" for s in mit_nahaus),
+        "NAHAUS_SCHREIBEN": ",".join(f"{s}:{'|'.join(defs[s]['rechte']['nahaus_schreiben'])}" for s in mit_nahaus
+                                     if defs[s].get("rechte", {}).get("nahaus_schreiben")),
         "NAHAUS_ZUSTAND": "/zustand"}, "nur fuer die Nahaus-Wache")
     return True
 
@@ -1140,6 +1153,16 @@ def vorschlag_pruefen(slug: str, d: dict, ordner: Path) -> tuple:
                     return None, f"neuer Agent {p.split('/')[1]} darf kein Geschaeftsfuehrungswissen bekommen"
         neue_agenten = {p.split("/")[1] for p in pfade if p.startswith("agenten/") and p.count("/") >= 2
                         and not (WISSEN / "agenten" / p.split("/")[1]).exists()}
+    # Schreibrechte in Nahaus vergibt nur der Eigentuemer direkt im Wissens-Repo, nie ein Agenten-Vorschlag
+    for p in alle:
+        if p.startswith("agenten/") and p.endswith("/rechte.yaml") and p.count("/") == 2:
+            bisher = {}
+            if (WISSEN / p).exists():
+                bisher = rechte_yaml((WISSEN / p).read_bytes())
+            neu = rechte_yaml(dateien[p]) if p in dateien else {}
+            if nahaus_muster(neu.get("nahaus_schreiben")) != nahaus_muster(bisher.get("nahaus_schreiben")):
+                return None, (f"{p}: Schreibrechte in Nahaus (nahaus_schreiben) aendert nur der Eigentuemer direkt, "
+                              "nicht per Vorschlag")
     for p in alle:
         # Ein Einstellungsantrag bringt das erste Aenderungsprotokoll des NEUEN Agenten mit
         if p.count("/") == 2 and p.startswith("agenten/") and p.endswith("/aenderungen.md") and p.split("/")[1] in neue_agenten:
@@ -2102,6 +2125,9 @@ def pruefungen(mit_modell: bool) -> list:
                 erg.append((GRUEN, f"{s}: MietJUMP-Werkzeuge", zeilen[-1].split("MCP:", 1)[-1].strip()[:80]))
         if "nahaus" in (defs[s].get("werkzeuge") or []) and not geheim().get("NAHAUS_REFRESH_TOKEN"):
             erg.append((GELB, f"{s}: Nahaus", "Werkzeug nahaus eingetragen, aber Nahaus noch nicht angemeldet (nahaus-anmeldung.py)"))
+        elif "nahaus" in (defs[s].get("werkzeuge") or []):
+            muster = defs[s].get("rechte", {}).get("nahaus_schreiben") or []
+            erg.append((GRUEN, f"{s}: Nahaus", ("lesen, schreiben: " + ", ".join(muster))[:100] if muster else "nur lesen"))
         if not (hp / "plugins" / "rocketchat-platform" / "plugin.yaml").exists():
             erg.append((ROT, f"{s}: Rocket.Chat-Plugin", "fehlt im Profil, Agent ist im Chat taub"))
         envd = lies_env(hp / ".env")

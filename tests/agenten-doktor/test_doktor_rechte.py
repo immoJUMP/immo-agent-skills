@@ -133,6 +133,21 @@ class RechteTest(unittest.TestCase):
         self.assertIn("Platzhalter", self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
 
     # --- Dateizugriffe
+    def test_nahaus_schreibrechte_nie_per_vorschlag(self):
+        (self.d.WISSEN / "agenten" / "vera" / "rechte.yaml").write_text('lesen: ["team/**"]\nvorschlagen: []\n')
+        o = self.vorschlag("kurt", {"agenten/vera/rechte.yaml":
+                                    'lesen: ["team/**"]\nvorschlagen: []\nnahaus_schreiben: ["nahaus_post_*"]\n'})
+        self.assertIn("nahaus_schreiben", self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
+        basis = {"agenten/neu/agent.yaml": "slug: neu\n", "agenten/neu/rolle.md": "r", "agenten/neu/regeln.md": "r",
+                 "agenten/neu/testfragen.yaml": "testfragen: []\n",
+                 "agenten/neu/rechte.yaml": 'lesen: ["team/**"]\nnahaus_schreiben: ["units_create"]\n'}
+        o = self.vorschlag("kurt", basis, art="agent-einstellen")
+        self.assertIn("nahaus_schreiben", self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
+        # Lesen und Vorschlagen bleiben per Vorschlag aenderbar, solange nahaus_schreiben gleich bleibt
+        (self.d.WISSEN / "agenten" / "vera" / "rechte.yaml").write_text('lesen: []\nnahaus_schreiben: ["units_create"]\n')
+        o = self.vorschlag("kurt", {"agenten/vera/rechte.yaml": 'lesen: ["team/**"]\nnahaus_schreiben: ["units_create"]\n'})
+        self.assertIsNone(self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
+
     def test_sicher_schreiben_folgt_keinem_symlink(self):
         opfer = self.tmp / "opfer.txt"
         opfer.write_text("ORIGINAL")
@@ -213,3 +228,15 @@ class NahausEinbindungTest(unittest.TestCase):
         self.assertEqual(env["NAHAUS_ZUGAENGE"], f"vera:{self.d.geheim()['NAHAUS_SCHLUESSEL_VERA']}")
         self.assertEqual(oct((self.d.GEHEIM_DIR / "nahaus.env").stat().st_mode & 0o777), "0o600")
         self.assertIn("nahaus", self.d.BEKANNTE_WERKZEUGE)
+
+    def test_schreibrechte_gehen_an_die_wache(self):
+        self.assertEqual(self.d.nahaus_muster(["units_create", "*", "", "bad name!", "nahaus_post_api_v2_tasks_*", 7]),
+                         ["7", "nahaus_post_api_v2_tasks_*", "units_create"])
+        self.assertEqual(self.d.nahaus_muster("units_create"), [], "nur eine Liste zaehlt")
+        defs = {"vera": {"werkzeuge": ["nahaus"], "rechte": {"nahaus_schreiben": ["units_create", "properties_*"]}},
+                "mila": {"werkzeuge": ["nahaus"], "rechte": {"nahaus_schreiben": []}},
+                "kurt": {"werkzeuge": [], "rechte": {"nahaus_schreiben": ["units_create"]}}}
+        self.assertTrue(self.d.nahaus_konfigurieren(defs))
+        env = self.d.lies_env(self.d.GEHEIM_DIR / "nahaus.env")
+        self.assertEqual(env["NAHAUS_SCHREIBEN"], "vera:units_create|properties_*",
+                         "nur Agenten mit Werkzeug nahaus und eigener Freigabe")

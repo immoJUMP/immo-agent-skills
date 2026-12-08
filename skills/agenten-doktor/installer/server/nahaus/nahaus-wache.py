@@ -4,13 +4,16 @@
 Haelt die Nahaus-Anmeldung (OAuth-Refresh-Token des API-Benutzers, kein Agent bekommt ihn) und ist fuer
 die Agenten selbst ein MCP-Server (Streamable HTTP, Antworten als JSON) unter http://nahaus:8091/mcp.
 
-Durch laesst sie nur LESENDE Werkzeuge von Nahaus:
+LESENDE Werkzeuge bekommt jeder Agent mit Zugang:
   - Name beginnt mit nahaus_get_ oder get_, oder endet auf _list, _get, _get_all, _find_by_external_id
   - Nahaus markiert das Werkzeug nicht als schreibend (readOnlyHint false) oder zerstoerend
   - kein Anmelde- oder Token-Werkzeug (auth_*, *login*, *token*)
-Anlegen, Aendern, Loeschen, Importieren, Zaehlerstaende und alles Unbekannte ist gesperrt: Diese
-Werkzeuge erscheinen nicht in der Liste, und ein Aufruf erreicht Nahaus nie. Aenderungen schlagen die
-Agenten im Chat oder als Karte vor, ein Mensch traegt sie in Nahaus ein.
+SCHREIBENDE Werkzeuge bekommt ein Agent nur, wenn sein Name auf ein Muster aus NAHAUS_SCHREIBEN passt
+(vom Doktor aus nahaus_schreiben in agenten/<slug>/rechte.yaml, das nur der Eigentuemer aendert).
+Loeschen (delete, remove, destroy, purge), alles, was Nahaus als zerstoerend markiert, und Anmelde-
+werkzeuge sind fuer alle gesperrt, auch wenn ein Muster passt. Gesperrte Werkzeuge erscheinen nicht in
+der Liste des Agenten, und ein Aufruf erreicht Nahaus nie. Freigegebene Schreibwerkzeuge tragen in der
+Beschreibung den Hinweis, Stammdaten nur nach Bestaetigung eines Menschen im Chat anzulegen.
 
 Jeder Aufruf landet im Protokoll mit Agent, Aktion, Werkzeugname und Status, nie mit Argumenten oder
 Ergebnissen. Rotiert Nahaus den Refresh-Token, speichert die Wache den neuen in NAHAUS_ZUSTAND/token.json
@@ -19,11 +22,13 @@ Ergebnissen. Rotiert Nahaus den Refresh-Token, speichert die Wache den neuen in 
 Umgebung:
   NAHAUS_CLIENT_ID, NAHAUS_REFRESH_TOKEN   Anmeldung (nur hier), aus nahaus-anmeldung.py
   NAHAUS_ZUGAENGE   "vera:<schluessel>,mila:<schluessel>"   je Agent ein Schluessel (mind. 24 Zeichen)
+  NAHAUS_SCHREIBEN  "vera:nahaus_post_api_v2_properties|nahaus_post_api_v2_units*,hanna:..."   (* als Platzhalter)
   NAHAUS_ZUSTAND    Ordner fuer den rotierten Token (Standard /zustand)
   NAHAUS_MCP_URL, NAHAUS_TOKEN_URL, NAHAUS_RESOURCE, NAHAUS_PORT   Standard: mcp.nahaus.de, Port 8091
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -50,10 +55,19 @@ NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 LESEND_PRAEFIX = ("nahaus_get_", "get_")
 LESEND_SUFFIX = ("_list", "_get", "_get_all", "_find_by_external_id")
 NIE = re.compile(r"(^auth_|login|logout|token|password|passwort|secret)", re.I)
-HINWEIS = ("Nahaus nur lesend ueber die Nahaus-Wache. Anlegen, Aendern, Loeschen, Importieren und Zaehlerstaende "
-           "sind gesperrt: schlage solche Aenderungen im Chat vor, ein Mensch traegt sie in Nahaus ein. "
-           "Rufe nur die Felder ab, die du fuer den Auftrag brauchst, und poste keine vollstaendigen Mieter- "
+LOESCHEN = re.compile(r"(delete|remove|destroy|purge)", re.I)
+MUSTER = re.compile(r"^[A-Za-z0-9_.*-]{1,100}$")
+SPARSAM = ("Rufe nur die Felder ab, die du fuer den Auftrag brauchst, und poste keine vollstaendigen Mieter- "
            "oder Kontolisten.")
+HINWEIS_LESEN = ("Nahaus nur lesend ueber die Nahaus-Wache. Anlegen, Aendern, Loeschen, Importieren und Zaehlerstaende "
+                 "sind fuer dich gesperrt: schlage solche Aenderungen im Chat vor, ein Mensch traegt sie in Nahaus ein. "
+                 + SPARSAM)
+HINWEIS_SCHREIBEN = ("Nahaus ueber die Nahaus-Wache: lesen frei, schreiben nur mit den fuer dich freigegebenen Werkzeugen, "
+                     "Loeschen ist immer gesperrt. Lege neue Stammdaten (Objekt, Einheit, Mieter, Vertrag, Kontakt) nur an, "
+                     "wenn ein Mensch es im Chat bestaetigt hat: nenne vorher genau, was du eintraegst. Lies vor jeder "
+                     "Aenderung den aktuellen Stand. " + SPARSAM)
+VORSPANN = ("SCHREIBT IN NAHAUS. Neue Stammdaten nur nach Bestaetigung eines Menschen im Chat, vorher nennen, "
+            "was eingetragen wird. ")
 
 
 def zugaenge() -> dict:
@@ -64,6 +78,16 @@ def zugaenge() -> dict:
             if len(schluessel) >= 24:
                 z[agent] = schluessel
     return z
+
+
+def schreibrechte() -> dict:
+    """NAHAUS_SCHREIBEN "vera:muster1|muster2,hanna:muster3" -> {"vera": ["muster1", "muster2"], ...}"""
+    r = {}
+    for teil in os.environ.get("NAHAUS_SCHREIBEN", "").split(","):
+        if ":" in teil:
+            agent, muster = (x.strip() for x in teil.split(":", 1))
+            r[agent] = [m for m in (x.strip() for x in muster.split("|")) if MUSTER.match(m) and m.strip("*")]
+    return r
 
 
 def protokoll(agent: str, aktion: str, status: int, werkzeug: str = "", grund: str = "") -> None:
@@ -84,6 +108,28 @@ def lesend(werkzeug: dict) -> bool:
     if hinweise.get("readOnlyHint") is False or hinweise.get("destructiveHint") is True:
         return False
     return True
+
+
+def schreibend_erlaubt(werkzeug: dict, muster: list) -> bool:
+    """Freigegebenes Schreibwerkzeug: Muster passt, kein Loeschen, nicht zerstoerend, keine Anmeldung."""
+    name = str(werkzeug.get("name") or "")
+    if not muster or not NAME.match(name) or NIE.search(name) or LOESCHEN.search(name):
+        return False
+    if (werkzeug.get("annotations") or {}).get("destructiveHint") is True:
+        return False
+    return any(fnmatch.fnmatchcase(name, m) for m in muster)
+
+
+def fuer_agent(alle: list, agent: str) -> list:
+    """Die Werkzeugliste, die dieser Agent sieht. Schreibwerkzeuge mit Hinweis in der Beschreibung."""
+    muster = schreibrechte().get(agent) or []
+    sicht = []
+    for t in alle:
+        if lesend(t):
+            sicht.append(t)
+        elif schreibend_erlaubt(t, muster):
+            sicht.append({**t, "description": VORSPANN + str(t.get("description") or "")})
+    return sicht
 
 
 class Fehler(Exception):
@@ -244,6 +290,7 @@ class Nahaus:
                 return antwort
 
     def werkzeuge(self, frisch=False) -> list:
+        """Alle Werkzeuge von Nahaus (ungefiltert, 5 Minuten zwischengespeichert). Filtern: fuer_agent()."""
         with self._sperre:
             if not frisch and self._liste and time.time() - self._liste_zeit < LISTE_GUELTIG:
                 return self._liste
@@ -256,7 +303,7 @@ class Nahaus:
                 cursor = antwort["result"].get("nextCursor")
                 if not cursor:
                     break
-            self._liste = [t for t in alle if lesend(t)]
+            self._liste = alle
             self._liste_zeit = time.time()
             return self._liste
 
@@ -337,31 +384,34 @@ class Wache(BaseHTTPRequestHandler):
             return self._senden(200, {"jsonrpc": "2.0", "id": nid, "result": {
                 "protocolVersion": version if version in PROTOKOLL_VERSIONEN else PROTOKOLL_VERSIONEN[0],
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "nahaus-wache", "version": "1"}, "instructions": HINWEIS}})
+                "serverInfo": {"name": "nahaus-wache", "version": "1"},
+                "instructions": HINWEIS_SCHREIBEN if schreibrechte().get(agent) else HINWEIS_LESEN}})
         if methode == "ping":
             return self._senden(200, {"jsonrpc": "2.0", "id": nid, "result": {}})
         try:
             if methode == "tools/list":
-                liste = NAHAUS.werkzeuge()
+                liste = fuer_agent(NAHAUS.werkzeuge(), agent)
                 protokoll(agent, "liste", 200)
                 return self._senden(200, {"jsonrpc": "2.0", "id": nid, "result": {"tools": liste}})
             if methode == "tools/call":
                 name = params.get("name")
                 name = name if isinstance(name, str) else ""
-                erlaubt = {t["name"] for t in NAHAUS.werkzeuge()}
+                erlaubt = {t["name"]: t for t in fuer_agent(NAHAUS.werkzeuge(), agent)}
                 if name not in erlaubt and NAME.match(name) and not NIE.search(name):
-                    erlaubt = {t["name"] for t in NAHAUS.werkzeuge(frisch=True)}
+                    erlaubt = {t["name"]: t for t in fuer_agent(NAHAUS.werkzeuge(frisch=True), agent)}
                 if name not in erlaubt:
                     protokoll(agent, "gesperrt", 403, name)
                     return self._senden(200, self._fehler(nid, -32001, (
-                        f"Werkzeug {name[:80]} ist gesperrt. Die Nahaus-Wache laesst nur lesende Werkzeuge durch. "
-                        "Aenderungen in Nahaus schlaegst du im Chat vor, ein Mensch traegt sie ein.")))
+                        f"Werkzeug {name[:80]} ist fuer dich gesperrt. Die Nahaus-Wache laesst nur lesende und fuer dich "
+                        "freigegebene Werkzeuge durch, Loeschen nie. Aenderungen schlaegst du im Chat vor, ein Mensch "
+                        "traegt sie ein oder gibt das Werkzeug in deiner rechte.yaml frei.")))
+                aktion = "werkzeug" if lesend(erlaubt[name]) else "schreiben"
                 argumente = params.get("arguments") or {}
                 if not isinstance(argumente, dict):
                     return self._senden(200, self._fehler(nid, -32602, "arguments muss ein Objekt sein."))
                 antwort = NAHAUS.aufruf("tools/call", {"name": name, "arguments": argumente})
                 status = 200 if "result" in antwort else 502
-                protokoll(agent, "werkzeug", status, name)
+                protokoll(agent, aktion, status, name)
                 antwort = {k: v for k, v in antwort.items() if k in ("result", "error")}
                 return self._senden(200, {"jsonrpc": "2.0", "id": nid, **antwort})
         except Fehler as e:
@@ -382,6 +432,7 @@ def main():
     port = int(os.environ.get("NAHAUS_PORT", "8091"))
     srv = Server(("0.0.0.0", port), Wache)
     print(json.dumps({"start": f"Nahaus-Wache auf Port {port}", "agenten": sorted(zugaenge()),
+                      "schreiben": {a: m for a, m in sorted(schreibrechte().items()) if a in zugaenge()},
                       "angemeldet": bool(NAHAUS._refresh)}), flush=True)
     srv.serve_forever()
 
