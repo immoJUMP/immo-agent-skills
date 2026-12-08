@@ -2,3 +2,5 @@
 # Freigabe richtet sich nach SCHNITTSTELLEN.md Abschnitt 6, nicht nach dieser Datei.
 lesen: ["team/**", "agenten/vera/**"]
 vorschlagen: ["agenten/vera/wissen/**", "agenten/vera/beispiele/**", "agenten/vera/testfragen.yaml", "team/objekte/**"]
+# Schreibende Nahaus-Werkzeuge (Namen oder Muster mit *). Nur der Eigentuemer aendert diese Zeile, Loeschen bleibt immer gesperrt.
+# nahaus_schreiben: [nahaus_post_api_v2_properties, nahaus_post_api_v2_units]

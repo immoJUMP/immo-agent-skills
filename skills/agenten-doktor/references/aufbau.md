@@ -239,6 +239,11 @@ zeigt dreimal „vorhanden“ (oder die Namen, die `google-anmeldung.py` nennt).
 3. Beide Werte per Pipe auf den Server (`security find-generic-password … -w | ssh … doktor geheimnis-setzen
    NAHAUS_CLIENT_ID` bzw. `NAHAUS_REFRESH_TOKEN`), im Wissens-Repo `nahaus` in die `werkzeuge` der
    Agenten eintragen, `doktor abgleich`. Die Nahaus-Wache startet dann und lässt nur Lesendes durch.
+4. Braucht ein Agent Schreibrechte (zum Beispiel Aufgaben-Notizen, neue Objekte), trägt der Eigentümer in
+   `agenten/<slug>/rechte.yaml` die Werkzeugnamen ein: `nahaus_schreiben: [nahaus_post_api_v2_properties]`.
+   So wenig wie nötig, möglichst ohne `*`. Welche Namen es gibt, zeigt `docker logs agenten-nahaus-1` nicht;
+   frag den Agenten nach seinen Nahaus-Werkzeugen, bevor du freigibst. `doktor check` zeigt je Agent „nur
+   lesen“ oder die freigegebenen Muster.
 
 **Prüfpunkt:** `doktor check` zeigt „Nahaus-Wache HTTP 200“, der Agent nennt auf Nachfrage die Zahl
 der Objekte, `docker logs agenten-nahaus-1` zeigt nur Werkzeugnamen.

@@ -1,4 +1,4 @@
-"""Tests der Nahaus-Wache: nur lesende Werkzeuge, Token bleiben in der Wache, Protokoll ohne Inhalte.
+"""Tests der Nahaus-Wache: lesen fuer alle, schreiben nur freigegeben, nie loeschen, Token bleiben in der Wache.
 
 Ein falscher Nahaus-MCP (OAuth mit rotierendem Refresh-Token, Antworten als SSE, Werkzeugliste
 in zwei Seiten) steht fuer mcp.nahaus.de.
@@ -42,6 +42,8 @@ WERKZEUGE_SEITE_2 = [
     {"name": "transactions_delete", "description": "Loeschen", "inputSchema": {"type": "object"}},
     {"name": "get_files_with_upload", "description": "liest, sagt aber nicht nur lesend",
      "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
+    {"name": "units_archive", "description": "Archivieren", "inputSchema": {"type": "object"},
+     "annotations": {"destructiveHint": True}},
 ]
 SICHTBAR = {"nahaus_get_properties", "units_list", "tenants_get", "properties_find_by_external_id", "get_bank_accounts"}
 
@@ -158,6 +160,7 @@ class NahausWacheTest(unittest.TestCase):
         basis = f"http://127.0.0.1:{self.nahaus.server_address[1]}"
         env = dict(os.environ, NAHAUS_CLIENT_ID="nahaus-client", NAHAUS_REFRESH_TOKEN=refresh,
                    NAHAUS_ZUGAENGE=f"vera:{VERA},mila:{MILA},kurz:abc", NAHAUS_MCP_URL=basis + "/",
+                   NAHAUS_SCHREIBEN="mila:units_*|properties_update|transactions_delete|auth_login|*|bad name!",
                    NAHAUS_TOKEN_URL=basis + "/oauth/token", NAHAUS_ZUSTAND=self.zustand,
                    NAHAUS_PORT=str(self.port))
         self.proc = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE,
@@ -259,6 +262,37 @@ class NahausWacheTest(unittest.TestCase):
             self.assertIn("gesperrt", a["error"]["message"], name)
         rufe = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
         self.assertEqual(rufe, [], "nichts Schreibendes erreicht Nahaus")
+
+    # ---------- schreiben je Agent ----------
+
+    def test_schreibrechte_nur_fuer_freigegebenen_agenten(self):
+        self.assertEqual(self.werkzeuge(VERA), SICHTBAR, "Vera ohne Freigabe sieht nur Lesendes")
+        mila = self.werkzeuge(MILA)
+        self.assertEqual(mila, SICHTBAR | {"units_create", "properties_update"},
+                         "Loeschen, Anmeldung, zerstoerend und der Stern allein geben nichts frei")
+
+    def test_freigegebenes_schreibwerkzeug_mit_hinweis(self):
+        s, a = self.rpc("tools/list", {}, MILA)
+        werkzeuge = {t["name"]: t for t in a["result"]["tools"]}
+        self.assertTrue(werkzeuge["units_create"]["description"].startswith("SCHREIBT IN NAHAUS"))
+        self.assertEqual(werkzeuge["units_list"]["description"], "Einheiten")
+        s, a = self.rpc("initialize", {"protocolVersion": "2025-06-18"}, MILA)
+        self.assertIn("bestaetigt", a["result"]["instructions"])
+
+    def test_schreiben_wird_weitergereicht_und_protokolliert(self):
+        s, a = self.rpc("tools/call", {"name": "units_create", "arguments": {"name": GEHEIM}}, MILA, nid=7)
+        self.assertEqual(s, 200, a)
+        self.assertIn("Ergebnis units_create", a["result"]["content"][0]["text"])
+        s, a = self.rpc("tools/call", {"name": "units_create", "arguments": {"name": "x"}}, VERA)
+        self.assertIn("gesperrt", a["error"]["message"], "Vera darf es nicht")
+        for name in ("transactions_delete", "auth_login", "units_archive", "readings_add_unit"):
+            s, a = self.rpc("tools/call", {"name": name, "arguments": {}}, MILA)
+            self.assertIn("gesperrt", a["error"]["message"], name)
+        rufe = [a[3]["name"] for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
+        self.assertEqual(rufe, ["units_create"])
+        zeilen = [json.loads(z) for z in self.stoppen().splitlines() if z.startswith('{"zeit"')]
+        self.assertIn(("mila", "schreiben", "units_create", 200),
+                      [(z["agent"], z["aktion"], z["werkzeug"], z["status"]) for z in zeilen])
 
     def test_andere_methoden_unbekannt(self):
         for m in ("resources/list", "prompts/get", "sampling/createMessage", "tools/delete"):
