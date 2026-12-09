@@ -69,3 +69,5 @@ main{max-width:720px;margin:0 auto;padding:12px 12px 24px}
 .antwort .marke{background:var(--petrol);color:#fff}
 .eigene{flex-wrap:wrap}.eigene input{flex:1 1 100%}.eigene .knopf{flex:1}
 @media (min-width:760px){.eigene{flex-wrap:nowrap}.eigene input{flex:1 1 auto}.eigene .knopf{flex:0 0 auto}}
+.karte.dringend.rueckfrage,.karte.dringend.antwort{border-left-color:var(--rot)}
+.blase{white-space:pre-line}.blase.agent{font-weight:400}
