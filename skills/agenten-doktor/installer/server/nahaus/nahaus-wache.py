@@ -190,10 +190,25 @@ STATUS_DEFINITION = {
 }
 
 
+PLATZHALTER = re.compile(r"\{([A-Za-z][A-Za-z0-9_]{0,40})\}")
+
+
+def mit_pfadhinweis(t: dict) -> dict:
+    """Haengt an Werkzeuge mit {platzhalter} im Pfad ein Aufrufbeispiel an. Ohne den Hinweis raten Agenten
+    "path" oder setzen die ID oben ein, und Nahaus antwortet "Missing path parameter" (Test 09.12.2026)."""
+    props = (t.get("inputSchema") or {}).get("properties") or {}
+    namen = list(dict.fromkeys(PLATZHALTER.findall(str(t.get("description") or ""))))
+    if "pathParams" not in props or not namen:
+        return t
+    beispiel = json.dumps({"pathParams": {n: "..." for n in namen}})
+    return {**t, "description": str(t.get("description") or "") + f" Aufruf: {beispiel} (Platzhalter immer in pathParams)."}
+
+
 def fuer_agent(alle: list, agent: str) -> list:
     sicht, freigabe = [], False
     for t in alle:
         art = einordnen(t, agent)
+        t = mit_pfadhinweis(t)
         if art == "lesen":
             sicht.append(t)
         elif art == "direkt":
