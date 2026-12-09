@@ -159,18 +159,27 @@ services:
     networks: [agenten, ausgang]
 
   nahaus:
-    # Nahaus-Wache: haelt die Nahaus-Anmeldung (API-Benutzer), ist MCP-Server fuer die Agenten, nur lesende Werkzeuge
-    image: python:3.12-alpine
+    # Nahaus-Wache: haelt die Nahaus-Anmeldung (API-Benutzer), ist MCP-Server fuer die Agenten. Lesen frei,
+    # Schreiben nur nach rechte.yaml (meist mit Freigabe im Leitstand), Loeschen nie. Image fest per Digest,
+    # weil die Wache den Nahaus-Zugang haelt; Update bewusst: Digest hier tauschen.
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
     profiles: [nahaus]
     restart: unless-stopped
     <<: *log
     command: ["python3", "-u", "/app/nahaus-wache.py"]
+    user: "65534:65534"
+    read_only: true
+    stop_grace_period: 45s
     env_file:
       - path: ./geheim/nahaus.env
         required: false
     volumes:
       - ./installer/nahaus:/app:ro
       - ./daten/nahaus-wache:/zustand
+      - ./daten/leitstand/nahaus-freigaben:/freigaben
+    deploy:
+      resources:
+        limits: { memory: 256m }
     networks: [agenten, ausgang]
 
   meridian:

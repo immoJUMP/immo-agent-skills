@@ -238,15 +238,23 @@ zeigt dreimal „vorhanden“ (oder die Namen, die `google-anmeldung.py` nennt).
    die Ausgabe nennt die Zahl der Werkzeuge und wie viele davon lesend sind.
 3. Beide Werte per Pipe auf den Server (`security find-generic-password … -w | ssh … doktor geheimnis-setzen
    NAHAUS_CLIENT_ID` bzw. `NAHAUS_REFRESH_TOKEN`), im Wissens-Repo `nahaus` in die `werkzeuge` der
-   Agenten eintragen, `doktor abgleich`. Die Nahaus-Wache startet dann und lässt nur Lesendes durch.
-4. Braucht ein Agent Schreibrechte (zum Beispiel Aufgaben-Notizen, neue Objekte), trägt der Eigentümer in
-   `agenten/<slug>/rechte.yaml` die Werkzeugnamen ein: `nahaus_schreiben: [nahaus_post_api_v2_properties]`.
-   So wenig wie nötig, möglichst ohne `*`. Welche Namen es gibt, zeigt `docker logs agenten-nahaus-1` nicht;
-   frag den Agenten nach seinen Nahaus-Werkzeugen, bevor du freigibst. `doktor check` zeigt je Agent „nur
-   lesen“ oder die freigegebenen Muster.
+   Agenten eintragen, `doktor abgleich`. Die Nahaus-Wache startet und lässt erst einmal nur Lesendes durch.
+4. `doktor nahaus-werkzeuge` zeigt alle Werkzeuge, die Nahaus anbietet, eingeteilt in LESEN, SCHREIBEN
+   (per Muster freigebbar), HEIKEL (Briefe, Mails, Konten, Zahlungen, Benutzer, Rollen, Kündigungen,
+   Importe: nur mit exaktem Namen) und NIE (Löschen, zerstörend, Anmeldung). Daraus wählt der Eigentümer.
+5. Schreibrechte trägt nur der Eigentümer in `agenten/<slug>/rechte.yaml` ein, so wenig wie nötig:
+   - `nahaus_schreiben: [nahaus_post_api_v2_tasks]` schreibt **mit Freigabe**: die Wache legt jeden Aufruf
+     als Karte in den Leitstand (Reiter „Nahaus“), der Inhaber sieht Werkzeug und Daten und gibt frei oder
+     lehnt ab. Das ist der Standard, vor allem für Agenten, die Mails oder fremde Dokumente lesen.
+   - `nahaus_direkt: [...]` schreibt **sofort**, nur für Routine, die der Eigentümer bewusst ohne Blick
+     freigibt (zum Beispiel Notizen an Aufgaben), und nur bei Agenten ohne Postfach.
+   - `*` nur am Ende hinter einem ganzen Pfad (`nahaus_post_api_v2_tasks_*`), nie für HEIKEL.
+   Danach `doktor abgleich`: die Wache und die betroffenen Agenten starten neu und sehen die neue Liste.
+   `doktor check` zeigt je Agent „nur lesen“ oder die freigegebenen Muster.
 
-**Prüfpunkt:** `doktor check` zeigt „Nahaus-Wache HTTP 200“, der Agent nennt auf Nachfrage die Zahl
-der Objekte, `docker logs agenten-nahaus-1` zeigt nur Werkzeugnamen.
+**Prüfpunkt:** `doktor check` zeigt „Nahaus-Wache angemeldet, N Werkzeuge“, der Agent nennt auf Nachfrage
+die Zahl der Objekte, ein Testaufruf eines Schreibwerkzeugs erscheint im Leitstand unter „Nahaus“ und
+erreicht Nahaus erst nach „Freigeben“. `docker logs agenten-nahaus-1` zeigt nur Werkzeugnamen.
 
 ## 12. Modellzugang
 

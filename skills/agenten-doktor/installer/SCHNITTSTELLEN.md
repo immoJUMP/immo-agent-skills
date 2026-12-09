@@ -120,20 +120,38 @@ Haelt die Nahaus-Anmeldung (`NAHAUS_CLIENT_ID`, `NAHAUS_REFRESH_TOKEN` des API-B
 `nahaus-anmeldung.py`), **kein Agent bekommt sie**. Fuer die Agenten ist sie ein MCP-Server
 (Streamable HTTP, Antworten als JSON) unter `http://nahaus:8091/mcp`. Jeder Agent mit Werkzeug `nahaus`
 bekommt in seiner Hermes-Konfiguration den Eintrag `mcp_servers.nahaus` mit eigenem Schluessel
-(`NAHAUS_SCHLUESSEL_<SLUG>` in `geheim.env`). Jeder Agent bekommt die **lesenden** Werkzeuge: Name beginnt
-mit `nahaus_get_` oder `get_` oder endet auf `_list`, `_get`, `_get_all`, `_find_by_external_id`, Nahaus
-markiert es nicht als schreibend oder zerstoerend, kein `auth_*`, `*login*`, `*token*`. **Schreibende**
-Werkzeuge nur, wenn ihr Name auf ein Muster aus `nahaus_schreiben` in `agenten/<slug>/rechte.yaml` passt
-(Namen oder Muster mit `*`, zum Beispiel `nahaus_post_api_v2_tasks_by_taskid_notes`). Diese Zeile aendert nur
-der Eigentuemer direkt, ein Agenten-Vorschlag, der sie aendert oder einem neuen Agenten mitgibt, wird
-abgewiesen. Loeschen (`delete`, `remove`, `destroy`, `purge`), von Nahaus als zerstoerend markierte und
-Anmeldewerkzeuge sind fuer alle gesperrt, auch wenn ein Muster passt. Freigegebene Schreibwerkzeuge
-tragen in der Beschreibung „SCHREIBT IN NAHAUS“ mit dem Hinweis, neue Stammdaten nur nach Bestaetigung eines
-Menschen im Chat anzulegen (das ist eine Anweisung an das Modell, keine technische Sperre). Was ein Agent
-nicht darf, fehlt in seinem `tools/list`, ein `tools/call` darauf ergibt einen JSON-RPC-Fehler „gesperrt“
-und erreicht Nahaus nie. Rotiert Nahaus den Refresh-Token, speichert die Wache ihn in
-`daten/nahaus-wache/token.json` (0600) und nutzt ihn weiter, bis per `geheimnis-setzen` eine neue
-Anmeldung kommt. Protokoll je Aufruf: Agent, Aktion (`werkzeug` lesend, `schreiben`, `gesperrt`), Werkzeugname, Status, nie Argumente oder Ergebnisse.
+(`NAHAUS_SCHLUESSEL_<SLUG>` in `geheim.env`) und dem Kopf `X-Nahaus-Rechte` (Kurz-Hash seiner Schreibrechte:
+aendern sie sich, aendert sich `config.yaml` und der Agent startet neu, Hermes liest die Werkzeugliste nur beim
+Start). **Lesend** ist ein Werkzeug, wenn sein Name die HTTP-Methode traegt und diese GET ist (`nahaus_get_...`),
+sonst wenn er mit `get_` beginnt oder auf `_list`, `_get`, `_get_all`, `_find_by_external_id` endet; Nahaus
+markiert es nicht als schreibend oder zerstoerend; kein `delete/remove/destroy/purge`, kein `auth_*`, `*login*`,
+`*token*`. **Schreibend** nur nach `agenten/<slug>/rechte.yaml`, beide Zeilen aendert nur der Eigentuemer direkt
+(ein Agenten-Vorschlag, der sie aendert oder einem neuen Agenten mitgibt, wird abgewiesen):
+- `nahaus_schreiben`: mit Freigabe. Der Aufruf erreicht Nahaus nicht sofort. Die Wache legt ihn als
+  `daten/leitstand/nahaus-freigaben/offen/N-<10 hex>.json` ab (Agent, Werkzeug, Argumente, SHA-256 ueber alle drei,
+  hoechstens 8.000 Zeichen) und antwortet dem Agenten mit der Nummer. Derselbe Aufruf noch einmal ergibt dieselbe
+  Nummer, hoechstens 50 offene je Agent, nach 7 Tagen verfallen sie. Der Leitstand zeigt sie im Reiter „Nahaus“;
+  nur `INHABER_BENUTZER` entscheidet (`POST /api/nahaus` mit id, pruefsumme, entscheidung ja/nein), der Leitstand
+  schreibt `entscheidungen/<id>.json` und weckt den Agenten im Chat. Die Wache fuehrt nur aus, wenn die Pruefsumme
+  der Entscheidung, der offenen Datei und der neu berechneten Argumente uebereinstimmt und das Recht noch besteht;
+  das Ergebnis liegt 30 Tage in `erledigt/`, der Agent fragt es mit dem Werkzeug `nahaus_freigabe_status` ab.
+  Agenten erreichen weder den Leitstand noch den Ordner.
+- `nahaus_direkt`: sofort, ohne Freigabe (Beschreibung beginnt mit „SCHREIBT SOFORT IN NAHAUS“).
+Muster: exakter Name oder `*` am Ende hinter mindestens fuenf Unterstrichen (`nahaus_post_api_v2_tasks_*`).
+Heikles (Name enthaelt send, mail, letter, sepa, payment, bank, iban, transfer, user, role, permission, invit,
+terminat, cancel, kuendig, import, bulk, batch, reset, webhook, setting, apikey, owner …) nur mit exaktem Namen.
+Loeschen, zerstoerend markierte und Anmeldewerkzeuge sind fuer alle gesperrt, auch wenn ein Muster passt.
+Was ein Agent nicht darf, fehlt in seinem `tools/list`, ein `tools/call` darauf ergibt einen JSON-RPC-Fehler
+„gesperrt“ und erreicht Nahaus nie. Bis zu vier Aufrufe gehen parallel an Nahaus; gesperrt wird nur fuer
+Token-Erneuerung und Sitzungsaufbau. Rotiert Nahaus den Refresh-Token, schreibt die Wache ihn atomar nach
+`daten/nahaus-wache/token.json` (0600) und nutzt ihn weiter, bis per `geheimnis-setzen` eine neue Anmeldung kommt;
+bei SIGTERM wartet sie eine laufende Erneuerung ab. `GET /gesund` (ohne Schluessel): angemeldet, letzter Erfolg,
+letzter Fehler, offene Freigaben; mit `?pruefen=1` holt sie die Werkzeugliste und meldet eine widerrufene
+Anmeldung (`doktor check` nutzt das). `GET /werkzeuge` nur mit `X-Nahaus-Admin` (`NAHAUS_ADMIN`, nur der Doktor,
+Befehl `doktor nahaus-werkzeuge`). Protokoll je Aufruf: Agent, Aktion (`werkzeug`, `schreiben`, `gesperrt`,
+`freigabe-vorgelegt`, `freigabe-ausgefuehrt` …), Werkzeugname, Status, nie Argumente oder Ergebnisse.
+Container als nobody (65534), Dateisystem nur lesend, Image per Digest fest; `NAHAUS_CODE` (Hash des Codes) in
+`nahaus.env` sorgt dafuer, dass Compose die Wache nach einem Code-Update neu erzeugt.
 Compose-Profil `nahaus` startet, sobald `NAHAUS_REFRESH_TOKEN` in `geheim.env` steht.
 
 ### gmail (nur Agenten mit Werkzeug gmail)

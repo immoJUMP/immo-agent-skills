@@ -64,6 +64,8 @@ class FalscheNahausAnmeldung(BaseHTTPRequestHandler):
             return self._json(200, {"access_token": ZUGRIFF, "refresh_token": REFRESH, "expires_in": 3600,
                                     "token_type": "Bearer"})
         if self.path == "/":
+            if s.mcp_kaputt:
+                return self._json(503, {})
             if self.headers.get("Authorization") != f"Bearer {ZUGRIFF}":
                 return self._json(401, {})
             m = json.loads(roh)
@@ -86,6 +88,7 @@ class NahausAnmeldungTest(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), FalscheNahausAnmeldung)
         self.server.auth_fehler = None
+        self.server.mcp_kaputt = False
         self.server.auth_params = {}
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.bin = os.path.join(self.tmp, "bin")
@@ -150,6 +153,29 @@ class NahausAnmeldungTest(unittest.TestCase):
         self.assertIn("access_denied", r.stderr)
         self.assertIn("API-Benutzer", r.stderr)
         self.assertEqual(self.schluesselbund(), {})
+
+    def test_pruefaufruf_scheitert_anmeldung_bleibt(self):
+        self.server.mcp_kaputt = True
+        r = self.anmelden()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Pruefaufruf gescheitert", r.stdout)
+        self.assertEqual(self.schluesselbund()["agenten-doktor|testprojekt/nahaus-refresh-token"], REFRESH)
+
+    def test_lesend_wie_die_wache(self):
+        import importlib.util
+        def laden(pfad, name):
+            spec = importlib.util.spec_from_file_location(name, pfad)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            return m
+        os.environ.setdefault("NAHAUS_ZUSTAND", self.tmp)
+        os.environ.setdefault("NAHAUS_FREIGABEN", self.tmp)
+        wache = laden(os.path.join(INSTALLER, "server", "nahaus", "nahaus-wache.py"), "wache_t")
+        helfer = laden(HELFER, "helfer_t")
+        for name in ("nahaus_get_api_v2_properties", "nahaus_post_api_v2_search_list", "nahaus_delete_api_v2_x_list",
+                     "units_list", "get_bank_accounts", "auth_login", "nahaus_get_api_v2_token", "units_create",
+                     "nahaus_put_api_v2_units_by_unitid", "properties_find_by_external_id", "tenants_remove_get"):
+            self.assertEqual(helfer.lesend(name), wache.lesend({"name": name}), name)
 
 
 if __name__ == "__main__":

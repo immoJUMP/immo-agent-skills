@@ -143,6 +143,8 @@ class RechteTest(unittest.TestCase):
                  "agenten/neu/rechte.yaml": 'lesen: ["team/**"]\nnahaus_schreiben: ["units_create"]\n'}
         o = self.vorschlag("kurt", basis, art="agent-einstellen")
         self.assertIn("nahaus_schreiben", self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
+        o = self.vorschlag("kurt", {"agenten/vera/rechte.yaml": 'lesen: []\nnahaus_direkt: ["units_create"]\n'})
+        self.assertIn("nahaus_direkt", self.d.vorschlag_pruefen("kurt", self.kurt, o)[1])
         # Lesen und Vorschlagen bleiben per Vorschlag aenderbar, solange nahaus_schreiben gleich bleibt
         (self.d.WISSEN / "agenten" / "vera" / "rechte.yaml").write_text('lesen: []\nnahaus_schreiben: ["units_create"]\n')
         o = self.vorschlag("kurt", {"agenten/vera/rechte.yaml": 'lesen: ["team/**"]\nnahaus_schreiben: ["units_create"]\n'})
@@ -240,3 +242,27 @@ class NahausEinbindungTest(unittest.TestCase):
         env = self.d.lies_env(self.d.GEHEIM_DIR / "nahaus.env")
         self.assertEqual(env["NAHAUS_SCHREIBEN"], "vera:units_create|properties_*",
                          "nur Agenten mit Werkzeug nahaus und eigener Freigabe")
+
+    def test_stern_nur_hinter_ressourcenpfad(self):
+        self.assertEqual(self.d.nahaus_muster(["properties_*", "nahaus_post_api_v2_*", "*", "a*b",
+                                               "nahaus_put_api_v2_units_*"]), ["nahaus_put_api_v2_units_*"])
+
+    def test_direkt_freigabe_admin_und_code_in_env(self):
+        defs = {"vera": {"werkzeuge": ["nahaus"], "rechte": {"nahaus_schreiben": ["nahaus_post_api_v2_tasks"],
+                                                             "nahaus_direkt": ["nahaus_post_api_v2_notes"]}}}
+        self.assertTrue(self.d.nahaus_konfigurieren(defs))
+        env = self.d.lies_env(self.d.GEHEIM_DIR / "nahaus.env")
+        self.assertEqual(env["NAHAUS_DIREKT"], "vera:nahaus_post_api_v2_notes")
+        self.assertEqual(env["NAHAUS_FREIGABEN"], "/freigaben")
+        self.assertGreaterEqual(len(env["NAHAUS_ADMIN"]), 24)
+        self.assertIn("NAHAUS_CODE", env)
+        for ordner in ("offen", "entscheidungen", "erledigt"):
+            self.assertTrue((self.d.DATEN / "leitstand" / "nahaus-freigaben" / ordner).is_dir())
+        self.assertEqual((self.d.DATEN / "nahaus-wache").stat().st_uid, 65534)
+
+    def test_rechte_aenderung_startet_agent_neu(self):
+        a = self.d.hermes_config("vera", {"werkzeuge": ["nahaus"], "rechte": {"nahaus_schreiben": []}}, self.k, {})
+        b = self.d.hermes_config("vera", {"werkzeuge": ["nahaus"], "rechte": {"nahaus_schreiben": ["x"]}}, self.k, {})
+        c = self.d.hermes_config("vera", {"werkzeuge": ["nahaus"], "rechte": {"nahaus_direkt": ["x"]}}, self.k, {})
+        koepfe = [x["mcp_servers"]["nahaus"]["headers"]["X-Nahaus-Rechte"] for x in (a, b, c)]
+        self.assertEqual(len(set(koepfe)), 3, "jede Rechteaenderung aendert config.yaml")

@@ -44,7 +44,17 @@ WERKZEUGE_SEITE_2 = [
      "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
     {"name": "units_archive", "description": "Archivieren", "inputSchema": {"type": "object"},
      "annotations": {"destructiveHint": True}},
+    {"name": "nahaus_post_api_v2_tasks", "description": "Aufgabe anlegen", "inputSchema": {"type": "object"}},
+    {"name": "nahaus_post_api_v2_tasks_by_taskid_comments", "description": "Kommentar", "inputSchema": {"type": "object"}},
+    {"name": "nahaus_post_api_v2_tasks_by_taskid_send", "description": "Aufgabe verschicken", "inputSchema": {"type": "object"}},
+    {"name": "nahaus_post_api_v2_letters", "description": "Brief", "inputSchema": {"type": "object"}},
+    {"name": "nahaus_delete_api_v2_units_list", "description": "loescht trotz _list", "inputSchema": {"type": "object"}},
+    {"name": "nahaus_post_api_v2_search_list", "description": "POST mit _list", "inputSchema": {"type": "object"}},
 ]
+ADMIN = "admin-nahaus-0123456789abcdef0123"
+MILA_MUSTER = ["nahaus_post_api_v2_tasks", "nahaus_post_api_v2_tasks_*", "nahaus_post_api_v2_*", "units_*",
+               "properties_update", "transactions_delete", "auth_login", "*", "bad name!"]
+MILA_FREIGABE = {"properties_update", "nahaus_post_api_v2_tasks", "nahaus_post_api_v2_tasks_by_taskid_comments"}
 SICHTBAR = {"nahaus_get_properties", "units_list", "tenants_get", "properties_find_by_external_id", "get_bank_accounts"}
 
 
@@ -153,16 +163,19 @@ class NahausWacheTest(unittest.TestCase):
         FalschesNahaus.sitzungen = set()
         FalschesNahaus.zaehler = 0
         self.zustand = tempfile.mkdtemp()
+        self.freigaben = Path(tempfile.mkdtemp())
         self.starten()
 
-    def starten(self, refresh="rt-1"):
+    def starten(self, refresh="rt-1", **extra):
         self.port = freier_port()
         basis = f"http://127.0.0.1:{self.nahaus.server_address[1]}"
         env = dict(os.environ, NAHAUS_CLIENT_ID="nahaus-client", NAHAUS_REFRESH_TOKEN=refresh,
                    NAHAUS_ZUGAENGE=f"vera:{VERA},mila:{MILA},kurz:abc", NAHAUS_MCP_URL=basis + "/",
-                   NAHAUS_SCHREIBEN="mila:units_*|properties_update|transactions_delete|auth_login|*|bad name!",
+                   NAHAUS_SCHREIBEN="mila:" + "|".join(MILA_MUSTER), NAHAUS_DIREKT="mila:units_create",
+                   NAHAUS_ADMIN=ADMIN, NAHAUS_FREIGABEN=str(self.freigaben), NAHAUS_TAKT="0.2",
                    NAHAUS_TOKEN_URL=basis + "/oauth/token", NAHAUS_ZUSTAND=self.zustand,
                    NAHAUS_PORT=str(self.port))
+        env.update(extra)
         self.proc = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE,
                                      stderr=subprocess.STDOUT, text=True)
         for _ in range(100):
@@ -263,25 +276,44 @@ class NahausWacheTest(unittest.TestCase):
         rufe = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
         self.assertEqual(rufe, [], "nichts Schreibendes erreicht Nahaus")
 
+    # ---------- lesen erkennen ----------
+
+    def test_nur_get_liest_auch_bei_listen_namen(self):
+        sicht = self.werkzeuge()
+        self.assertNotIn("nahaus_delete_api_v2_units_list", sicht)
+        self.assertNotIn("nahaus_post_api_v2_search_list", sicht)
+        for name in ("nahaus_delete_api_v2_units_list", "nahaus_post_api_v2_search_list"):
+            s, a = self.rpc("tools/call", {"name": name, "arguments": {}})
+            self.assertIn("gesperrt", a["error"]["message"], name)
+
     # ---------- schreiben je Agent ----------
 
     def test_schreibrechte_nur_fuer_freigegebenen_agenten(self):
         self.assertEqual(self.werkzeuge(VERA), SICHTBAR, "Vera ohne Freigabe sieht nur Lesendes")
-        mila = self.werkzeuge(MILA)
-        self.assertEqual(mila, SICHTBAR | {"units_create", "properties_update"},
-                         "Loeschen, Anmeldung, zerstoerend und der Stern allein geben nichts frei")
+        self.assertEqual(self.werkzeuge(MILA), SICHTBAR | MILA_FREIGABE | {"units_create", "nahaus_freigabe_status"},
+                         "Loeschen, Anmeldung, zerstoerend, Heikles ueber *, Stern allein und zu kurze Muster geben nichts frei")
 
-    def test_freigegebenes_schreibwerkzeug_mit_hinweis(self):
+    def test_heikles_nur_mit_exaktem_namen(self):
+        self.assertNotIn("nahaus_post_api_v2_tasks_by_taskid_send", self.werkzeuge(MILA))
+        self.assertNotIn("nahaus_post_api_v2_letters", self.werkzeuge(MILA))
+        self.stoppen()
+        self.starten_mit(NAHAUS_SCHREIBEN="mila:nahaus_post_api_v2_letters")
+        self.assertIn("nahaus_post_api_v2_letters", self.werkzeuge(MILA))
+
+    def starten_mit(self, **extra):
+        self.starten(**extra)
+
+    def test_hinweise_je_art(self):
         s, a = self.rpc("tools/list", {}, MILA)
         werkzeuge = {t["name"]: t for t in a["result"]["tools"]}
-        self.assertTrue(werkzeuge["units_create"]["description"].startswith("SCHREIBT IN NAHAUS"))
+        self.assertTrue(werkzeuge["properties_update"]["description"].startswith("FREIGABE"))
+        self.assertTrue(werkzeuge["units_create"]["description"].startswith("SCHREIBT SOFORT"))
         self.assertEqual(werkzeuge["units_list"]["description"], "Einheiten")
         s, a = self.rpc("initialize", {"protocolVersion": "2025-06-18"}, MILA)
-        self.assertIn("bestaetigt", a["result"]["instructions"])
+        self.assertIn("Leitstand", a["result"]["instructions"])
 
-    def test_schreiben_wird_weitergereicht_und_protokolliert(self):
+    def test_direkt_wird_sofort_weitergereicht(self):
         s, a = self.rpc("tools/call", {"name": "units_create", "arguments": {"name": GEHEIM}}, MILA, nid=7)
-        self.assertEqual(s, 200, a)
         self.assertIn("Ergebnis units_create", a["result"]["content"][0]["text"])
         s, a = self.rpc("tools/call", {"name": "units_create", "arguments": {"name": "x"}}, VERA)
         self.assertIn("gesperrt", a["error"]["message"], "Vera darf es nicht")
@@ -293,6 +325,101 @@ class NahausWacheTest(unittest.TestCase):
         zeilen = [json.loads(z) for z in self.stoppen().splitlines() if z.startswith('{"zeit"')]
         self.assertIn(("mila", "schreiben", "units_create", 200),
                       [(z["agent"], z["aktion"], z["werkzeug"], z["status"]) for z in zeilen])
+
+    # ---------- Freigabe ----------
+
+    def vorlegen(self, name="properties_update", argumente=None):
+        s, a = self.rpc("tools/call", {"name": name, "arguments": argumente or {"id": 5, "name": GEHEIM}}, MILA)
+        text = a["result"]["content"][0]["text"]
+        return text, text.split(": ", 1)[1][:12] if "vorgelegt" in text else ""
+
+    def entscheiden(self, fid, entscheidung="ja", summe=None):
+        offen = json.loads((self.freigaben / "offen" / f"{fid}.json").read_text())
+        (self.freigaben / "entscheidungen" / f"{fid}.json").write_text(json.dumps(
+            {"id": fid, "pruefsumme": summe or offen["pruefsumme"], "entscheidung": entscheidung, "von": "inhaber"}))
+        for _ in range(50):
+            if (self.freigaben / "erledigt" / f"{fid}.json").exists():
+                return json.loads((self.freigaben / "erledigt" / f"{fid}.json").read_text())
+            time.sleep(0.1)
+        self.fail("Entscheidung nicht verarbeitet")
+
+    def nahaus_rufe(self):
+        return [a[3] for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
+
+    def test_freigabe_haelt_aufruf_bis_ja(self):
+        text, fid = self.vorlegen()
+        self.assertIn("NICHTS geaendert", text)
+        self.assertRegex(fid, r"^N-[0-9a-f]{10}$")
+        self.assertEqual(self.nahaus_rufe(), [], "vor der Freigabe erreicht nichts Nahaus")
+        text2, _ = self.vorlegen()
+        self.assertIn(f"schon als {fid}", text2, "derselbe Aufruf ergibt dieselbe Freigabe")
+        e = self.entscheiden(fid)
+        self.assertEqual(e["stand"], "ausgefuehrt")
+        self.assertEqual(self.nahaus_rufe(), [{"name": "properties_update", "arguments": {"id": 5, "name": GEHEIM}}])
+        self.assertFalse((self.freigaben / "offen" / f"{fid}.json").exists())
+        s, a = self.rpc("tools/call", {"name": "nahaus_freigabe_status", "arguments": {"id": fid}}, MILA)
+        self.assertIn("ausgefuehrt", a["result"]["content"][0]["text"])
+        s, a = self.rpc("tools/call", {"name": "nahaus_freigabe_status", "arguments": {"id": fid}}, VERA)
+        self.assertNotIn("ausgefuehrt", a["result"]["content"][0]["text"], "fremde Freigaben sieht Vera nicht")
+
+    def test_freigabe_nein_oder_falsche_pruefsumme_fuehrt_nichts_aus(self):
+        _, fid = self.vorlegen()
+        self.assertEqual(self.entscheiden(fid, "nein")["stand"], "abgelehnt")
+        _, fid2 = self.vorlegen(argumente={"id": 6})
+        self.assertEqual(self.entscheiden(fid2, "ja", summe="0" * 64)["stand"], "abgelehnt")
+        _, fid3 = self.vorlegen(argumente={"id": 7})
+        pfad = self.freigaben / "offen" / f"{fid3}.json"
+        o = json.loads(pfad.read_text())
+        o["argumente"] = {"id": 7, "geaendert": True}  # nachtraeglich veraendert, Pruefsumme alt
+        pfad.write_text(json.dumps(o))
+        self.assertEqual(self.entscheiden(fid3, "ja")["stand"], "abgelehnt")
+        self.assertEqual(self.nahaus_rufe(), [])
+
+    def test_freigabe_zu_gross(self):
+        s, a = self.rpc("tools/call", {"name": "properties_update", "arguments": {"x": "y" * 9000}}, MILA)
+        self.assertIn("error", a)
+        self.assertFalse(list((self.freigaben / "offen").glob("N-*.json")))
+
+    def test_freigabe_entzogenes_recht(self):
+        _, fid = self.vorlegen()
+        self.stoppen()
+        self.starten_mit(NAHAUS_SCHREIBEN="mila:nahaus_post_api_v2_tasks")
+        self.assertEqual(self.entscheiden(fid)["stand"], "abgelehnt")
+        self.assertEqual(self.nahaus_rufe(), [])
+
+    # ---------- Doktor-Sicht und Gesundheit ----------
+
+    def test_werkzeugliste_nur_mit_admin(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/werkzeuge", headers={"X-Nahaus-Admin": VERA})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(e.exception.code, 401)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/werkzeuge", headers={"X-Nahaus-Admin": ADMIN})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            liste = {w["name"]: w for w in json.loads(r.read())["werkzeuge"]}
+        self.assertEqual(liste["transactions_delete"]["klasse"], "nie")
+        self.assertEqual(liste["nahaus_post_api_v2_letters"]["klasse"], "nur-exakt")
+        self.assertEqual(liste["units_list"]["klasse"], "lesen")
+        self.assertEqual(liste["properties_update"]["agenten"], {"mila": "freigabe"})
+        self.assertEqual(liste["units_create"]["agenten"], {"mila": "direkt"})
+
+    def test_gesund_meldet_widerrufene_anmeldung(self):
+        FalschesNahaus.gueltige_refresh = set()
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/gesund?pruefen=1", timeout=10) as r:
+            g = json.loads(r.read())
+        self.assertIn("widerrufen", g["pruefung"])
+        self.assertIn("widerrufen", g["fehler"])
+        self.assertEqual(g["letzter_erfolg"], 0)
+
+    def test_parallele_aufrufe(self):
+        self.werkzeuge()
+        ergebnisse = []
+        def rufen(i):
+            ergebnisse.append(self.rpc("tools/call", {"name": "units_list", "arguments": {"i": i}}, nid=i)[1])
+        faeden = [threading.Thread(target=rufen, args=(i,)) for i in range(8)]
+        [f.start() for f in faeden]
+        [f.join() for f in faeden]
+        self.assertEqual(sum(1 for a in ergebnisse if "result" in a), 8)
 
     def test_andere_methoden_unbekannt(self):
         for m in ("resources/list", "prompts/get", "sampling/createMessage", "tools/delete"):

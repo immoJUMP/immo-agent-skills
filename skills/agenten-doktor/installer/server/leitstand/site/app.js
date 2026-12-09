@@ -125,23 +125,73 @@ function entwurfBauen(e) {
   return el;
 }
 
+// Nahaus-Freigabe: ein schreibender Aufruf eines Agenten, den die Nahaus-Wache erst nach Zustimmung ausfuehrt.
+async function nahausEntscheiden(f, entscheidung, knoepfe) {
+  knoepfe.forEach(b => (b.disabled = true));
+  try {
+    const r = await fetch("/api/nahaus", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
+      body: JSON.stringify({ id: f.id, pruefsumme: f.pruefsumme, entscheidung }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
+    melden(entscheidung === "ja" ? `Freigegeben. Die Nahaus-Wache führt ${f.id} aus.` : `${f.id} abgelehnt.`);
+    setTimeout(() => laden(true), 4000);
+  } catch (e) {
+    melden(`Nicht gespeichert: ${e.message}`, true);
+    knoepfe.forEach(b => (b.disabled = false));
+  }
+}
+
+function nahausBauen(f) {
+  const el = document.createElement("article"); el.className = "karte entwurf" + (f.stand === "wartet" ? "" : " beantwortet");
+  const kopf = document.createElement("div"); kopf.className = "kopf";
+  const marke = document.createElement("span"); marke.className = "marke";
+  marke.textContent = { wartet: "NAHAUS-FREIGABE", ausgefuehrt: "AUSGEFÜHRT", abgelehnt: "ABGELEHNT", verfallen: "VERFALLEN", fehler: "FEHLER" }[f.stand] || f.stand.toUpperCase();
+  const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${f.emoji} ${f.agent_name}`;
+  const al = document.createElement("span"); al.className = "alter"; al.textContent = alter(f.zeit);
+  kopf.append(marke, ag, al);
+  const t = document.createElement("h3"); t.className = "titel"; t.textContent = f.werkzeug;
+  const v = document.createElement("p"); v.className = "vorgang"; v.textContent = `${f.id} · schreibt in Nahaus`;
+  el.append(kopf, t, v);
+  if (f.argumente) { const pre = document.createElement("pre"); pre.className = "entwurftext"; pre.textContent = f.argumente; el.append(pre); }
+  if (f.ergebnis) { const e = document.createElement("p"); e.className = "lage"; e.textContent = f.ergebnis; el.append(e); }
+  const fuss = document.createElement("div"); fuss.className = "fuss";
+  if (f.stand === "wartet" && lage.darf_freigeben && f.vollstaendig) {
+    const ja = document.createElement("button"); ja.className = "knopf"; ja.textContent = "Freigeben";
+    const nein = document.createElement("button"); nein.className = "knopf"; nein.textContent = "Ablehnen";
+    const knoepfe = [ja, nein];
+    ja.onclick = () => nahausEntscheiden(f, "ja", knoepfe);
+    nein.onclick = () => nahausEntscheiden(f, "nein", knoepfe);
+    const opt = document.createElement("div"); opt.className = "optionen"; opt.append(ja, nein); el.append(opt);
+  } else if (f.stand === "wartet") {
+    fuss.append(document.createTextNode(lage.darf_freigeben ? "Zu groß zum Prüfen, nur Ablehnen im Chat · " : "Nur lesen · "));
+  }
+  fuss.append(document.createTextNode(`Prüfsumme ${f.pruefsumme.slice(0, 12)}`));
+  el.append(fuss);
+  return el;
+}
+
 function zeichnen() {
   if (!lage) return;
-  const entwuerfe = lage.entwuerfe || [];
-  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : entwuerfe;
+  const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [];
+  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : filter === "nahaus" ? nahaus : entwuerfe;
   const ziel = $("#karten"); ziel.textContent = "";
-  liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : karteBauen(k)));
+  liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : filter === "nahaus" ? nahausBauen(k) : karteBauen(k)));
   $("#anzahl-entwuerfe").textContent = entwuerfe.length;
+  $("#anzahl-nahaus").textContent = nahaus.filter(f => f.stand === "wartet").length;
   const h = $("#hinweis");
   const zeilen = [];
   if (!liste.length) zeilen.push({ offen: "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich.",
     erledigt: "Noch keine beantworteten Karten in den letzten 14 Tagen.",
-    entwuerfe: "Keine Entwürfe in den letzten 14 Tagen." }[filter]);
+    entwuerfe: "Keine Entwürfe in den letzten 14 Tagen.",
+    nahaus: "Keine Nahaus-Freigaben." }[filter]);
   if (!lage.rc_bereit) zeilen.push("Antworten ist gerade nur im Team-Chat möglich (Zugang des Leitstands fehlt).");
   if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
   h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;
-  const n = lage.offen.length;
-  $("#anzahl-offen").textContent = n;
+  $("#anzahl-offen").textContent = lage.offen.length;
+  const n = lage.offen.length + nahaus.filter(f => f.stand === "wartet").length;
   const p = $("#tab-zahl"); p.textContent = n; p.hidden = !n;
   document.title = n ? `(${n}) Leitstand` : "Leitstand";
 
