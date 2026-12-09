@@ -403,7 +403,8 @@ def agenten_definitionen() -> dict:
         if (a / "rechte.yaml").exists():
             r = yaml.safe_load((a / "rechte.yaml").read_text(encoding="utf-8")) or {}
         d["rechte"] = {"lesen": r.get("lesen") or [], "vorschlagen": r.get("vorschlagen") or [],
-                       "nahaus_schreiben": nahaus_muster(r.get("nahaus_schreiben"))}
+                       "nahaus_schreiben": nahaus_muster(r.get("nahaus_schreiben")),
+                       "nahaus_direkt": nahaus_muster(r.get("nahaus_direkt"))}
         d["ordner"] = a
         defs[slug] = d
     return defs
@@ -515,8 +516,14 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
                 "url": "http://mietjump:8787/mcp", "headers": {"Authorization": f"Bearer {token}"}, "timeout": 300}
     if "nahaus" in werkzeuge and geheim().get("NAHAUS_REFRESH_TOKEN"):
         # Der Agent kennt nur seinen Schluessel fuer die Nahaus-Wache, nie die Nahaus-Anmeldung.
+        # X-Nahaus-Rechte aendert sich mit den Schreibrechten: config.yaml aendert sich, der Agent startet neu und
+        # holt die neue Werkzeugliste (Hermes liest sie nur beim Start). Die Wache wertet den Kopf nicht aus.
+        rechte = d.get("rechte") or {}
+        stand = hashlib.sha256(json.dumps([rechte.get("nahaus_schreiben") or [], rechte.get("nahaus_direkt") or []])
+                               .encode()).hexdigest()[:12]
         cfg.setdefault("mcp_servers", {})["nahaus"] = {
-            "url": "http://nahaus:8091/mcp", "headers": {"Authorization": f"Bearer {nahaus_schluessel(slug)}"}, "timeout": 180}
+            "url": "http://nahaus:8091/mcp", "timeout": 180,
+            "headers": {"Authorization": f"Bearer {nahaus_schluessel(slug)}", "X-Nahaus-Rechte": stand}}
     return cfg
 
 
@@ -690,14 +697,31 @@ def nahaus_schluessel(slug: str) -> str:
     return geheim()[key]
 
 
-NAHAUS_MUSTER = re.compile(r"^[A-Za-z0-9_.*-]{1,100}$")
+NAHAUS_MUSTER = re.compile(r"^[A-Za-z0-9_.-]{1,100}\*?$")
+
+
+def nahaus_muster_gueltig(m: str) -> bool:
+    """Wie muster_gueltig() der Nahaus-Wache: exakter Name oder * am Ende hinter einem ganzen Ressourcenpfad
+    (mindestens fuenf Unterstriche, z.B. nahaus_post_api_v2_tasks_*)."""
+    if not NAHAUS_MUSTER.match(m):
+        return False
+    return m[:-1].count("_") >= 5 if m.endswith("*") else True
 
 
 def nahaus_muster(liste) -> list:
-    """Muster fuer freigegebene Nahaus-Schreibwerkzeuge aus rechte.yaml (nahaus_schreiben). Ungueltiges faellt weg."""
+    """Muster fuer Nahaus-Schreibwerkzeuge aus rechte.yaml (nahaus_schreiben, nahaus_direkt). Ungueltiges faellt weg."""
     if not isinstance(liste, list):
         return []
-    return sorted({str(m) for m in liste if NAHAUS_MUSTER.match(str(m)) and str(m).strip("*")})
+    return sorted({str(m) for m in liste if nahaus_muster_gueltig(str(m))})
+
+
+def nahaus_rechte_text(rechte: dict) -> str:
+    teile = []
+    if rechte.get("nahaus_schreiben"):
+        teile.append("mit Freigabe: " + ", ".join(rechte["nahaus_schreiben"]))
+    if rechte.get("nahaus_direkt"):
+        teile.append("direkt: " + ", ".join(rechte["nahaus_direkt"]))
+    return "lesen, " + "; ".join(teile) if teile else "nur lesen"
 
 
 def nahaus_konfigurieren(defs: dict) -> bool:
@@ -706,14 +730,30 @@ def nahaus_konfigurieren(defs: dict) -> bool:
     if not g.get("NAHAUS_REFRESH_TOKEN"):
         return False
     mit_nahaus = [s for s, d in defs.items() if "nahaus" in (d.get("werkzeuge") or [])]
+    # Die Wache laeuft als nobody (65534) wie der Leitstand; beide teilen sich nur den Freigabe-Ordner.
     (DATEN / "nahaus-wache").mkdir(parents=True, exist_ok=True)
     os.chmod(DATEN / "nahaus-wache", 0o700)
+    besitz_setzen(DATEN / "nahaus-wache", 65534)
+    for ordner in ("offen", "entscheidungen", "erledigt"):
+        (DATEN / "leitstand" / "nahaus-freigaben" / ordner).mkdir(parents=True, exist_ok=True)
+    os.chmod(DATEN / "leitstand" / "nahaus-freigaben", 0o700)
+    besitz_setzen(DATEN / "leitstand", 65534)
+    if not g.get("NAHAUS_ADMIN"):
+        geheim_setzen("NAHAUS_ADMIN", zufall(32))
+
+    def rechte(art: str) -> str:
+        return ",".join(f"{s}:{'|'.join(defs[s]['rechte'][art])}" for s in mit_nahaus if defs[s].get("rechte", {}).get(art))
+    # NAHAUS_CODE: aendert sich der Code der Wache, aendert sich die Umgebung und Compose erzeugt sie neu.
+    try:
+        code = hashlib.sha256((INST / "nahaus" / "nahaus-wache.py").read_bytes()).hexdigest()[:12]
+    except OSError:
+        code = "-"
     schreibe_env(GEHEIM_DIR / "nahaus.env", {
         "NAHAUS_CLIENT_ID": g.get("NAHAUS_CLIENT_ID", ""), "NAHAUS_REFRESH_TOKEN": g["NAHAUS_REFRESH_TOKEN"],
         "NAHAUS_ZUGAENGE": ",".join(f"{s}:{nahaus_schluessel(s)}" for s in mit_nahaus),
-        "NAHAUS_SCHREIBEN": ",".join(f"{s}:{'|'.join(defs[s]['rechte']['nahaus_schreiben'])}" for s in mit_nahaus
-                                     if defs[s].get("rechte", {}).get("nahaus_schreiben")),
-        "NAHAUS_ZUSTAND": "/zustand"}, "nur fuer die Nahaus-Wache")
+        "NAHAUS_SCHREIBEN": rechte("nahaus_schreiben"), "NAHAUS_DIREKT": rechte("nahaus_direkt"),
+        "NAHAUS_ADMIN": geheim()["NAHAUS_ADMIN"], "NAHAUS_ZUSTAND": "/zustand", "NAHAUS_FREIGABEN": "/freigaben",
+        "NAHAUS_CODE": code}, "nur fuer die Nahaus-Wache")
     return True
 
 
@@ -1160,9 +1200,10 @@ def vorschlag_pruefen(slug: str, d: dict, ordner: Path) -> tuple:
             if (WISSEN / p).exists():
                 bisher = rechte_yaml((WISSEN / p).read_bytes())
             neu = rechte_yaml(dateien[p]) if p in dateien else {}
-            if nahaus_muster(neu.get("nahaus_schreiben")) != nahaus_muster(bisher.get("nahaus_schreiben")):
-                return None, (f"{p}: Schreibrechte in Nahaus (nahaus_schreiben) aendert nur der Eigentuemer direkt, "
-                              "nicht per Vorschlag")
+            for art in ("nahaus_schreiben", "nahaus_direkt"):
+                if neu.get(art) != bisher.get(art):
+                    return None, (f"{p}: Schreibrechte in Nahaus ({art}) aendert nur der Eigentuemer direkt, "
+                                  "nicht per Vorschlag")
     for p in alle:
         # Ein Einstellungsantrag bringt das erste Aenderungsprotokoll des NEUEN Agenten mit
         if p.count("/") == 2 and p.startswith("agenten/") and p.endswith("/aenderungen.md") and p.split("/")[1] in neue_agenten:
@@ -2126,8 +2167,7 @@ def pruefungen(mit_modell: bool) -> list:
         if "nahaus" in (defs[s].get("werkzeuge") or []) and not geheim().get("NAHAUS_REFRESH_TOKEN"):
             erg.append((GELB, f"{s}: Nahaus", "Werkzeug nahaus eingetragen, aber Nahaus noch nicht angemeldet (nahaus-anmeldung.py)"))
         elif "nahaus" in (defs[s].get("werkzeuge") or []):
-            muster = defs[s].get("rechte", {}).get("nahaus_schreiben") or []
-            erg.append((GRUEN, f"{s}: Nahaus", ("lesen, schreiben: " + ", ".join(muster))[:100] if muster else "nur lesen"))
+            erg.append((GRUEN, f"{s}: Nahaus", nahaus_rechte_text(defs[s].get("rechte") or {})[:120]))
         if not (hp / "plugins" / "rocketchat-platform" / "plugin.yaml").exists():
             erg.append((ROT, f"{s}: Rocket.Chat-Plugin", "fehlt im Profil, Agent ist im Chat taub"))
         envd = lies_env(hp / ".env")
@@ -2158,8 +2198,16 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((ROT, "Postfach-Wache", str(e)[:120]))
     if geheim().get("NAHAUS_REFRESH_TOKEN"):
         try:
-            s_, _ = http_json("GET", f"http://{container_ip('agenten-nahaus-1')}:8091/gesund", timeout=5)
-            erg.append((GRUEN if s_ == 200 else ROT, "Nahaus-Wache", f"HTTP {s_}"))
+            s_, g_ = http_json("GET", f"http://{container_ip('agenten-nahaus-1')}:8091/gesund?pruefen=1", timeout=60)
+            if s_ != 200:
+                erg.append((ROT, "Nahaus-Wache", f"HTTP {s_}"))
+            elif g_.get("pruefung"):
+                erg.append((ROT, "Nahaus-Wache", str(g_["pruefung"])[:160]))
+            else:
+                erg.append((GRUEN, "Nahaus-Wache", f"angemeldet, {g_.get('werkzeuge', 0)} Werkzeuge"))
+            if g_.get("freigaben_offen") and float(g_.get("freigabe_aelteste_std") or 0) > 24:
+                erg.append((GELB, "Nahaus-Freigaben", f"{g_['freigaben_offen']} offen, aelteste seit "
+                            f"{g_['freigabe_aelteste_std']} Std. (Leitstand, Reiter Nahaus)"))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Nahaus-Wache", str(e)[:120]))
     # WebDAV schreiben und lesen
@@ -2414,6 +2462,31 @@ def cmd_zugangsdaten(a):
     print(f"Leitstand lesen + Dashboards: https://{k['DOMAIN']}  https://dash.{k['DOMAIN']}  Benutzer {k.get('DASH_BENUTZER', 'team')}  Passwort {g.get('DASH_PASS')}")
     print(f"Team-Chat: https://chat.{k['DOMAIN']}  Benutzer {z.get('eigentuemer_benutzer')}  Passwort {g.get('RC_EIGENTUEMER_PASS')}")
     print(f"MietJUMP: https://miet.{k['DOMAIN']}/anmelden  Schluessel {g.get('MIETJUMP_EIGENTUEMER_TOKEN')}")
+
+
+def cmd_nahaus_werkzeuge(a):
+    """Alle Nahaus-Werkzeuge mit Einordnung durch die Wache: was ist lesend, was gibt welches Muster frei."""
+    if not geheim().get("NAHAUS_ADMIN"):
+        raise Fehler("Nahaus ist noch nicht eingerichtet (nahaus-anmeldung.py, dann doktor abgleich).")
+    s_, d = http_json("GET", f"http://{container_ip('agenten-nahaus-1')}:8091/werkzeuge?frisch=1",
+                      kopf={"X-Nahaus-Admin": geheim()["NAHAUS_ADMIN"]}, timeout=90)
+    if s_ != 200:
+        raise Fehler(f"Nahaus-Wache: HTTP {s_} {str(d.get('error', ''))[:200]}")
+    werkzeuge = sorted(d.get("werkzeuge") or [], key=lambda w: (w["klasse"], w["name"]))
+    if a.json:
+        print(json.dumps(werkzeuge, ensure_ascii=False, indent=1))
+        return
+    for klasse, titel in (("lesen", "LESEN (alle Agenten mit Nahaus)"),
+                          ("schreiben", "SCHREIBEN (per Muster in rechte.yaml freigebbar)"),
+                          ("nur-exakt", "HEIKEL (nur mit exaktem Namen in rechte.yaml)"),
+                          ("nie", "NIE (Loeschen, zerstoerend, Anmeldung)")):
+        liste = [w for w in werkzeuge if w["klasse"] == klasse]
+        if a.klasse and a.klasse != klasse:
+            continue
+        print(f"\n{titel}: {len(liste)}")
+        for w in liste:
+            frei = ", ".join(f"{ag}={art}" for ag, art in sorted((w.get("agenten") or {}).items()) if art != "lesen")
+            print(f"  {w['name']}" + (f"   [{frei}]" if frei else "") + (f"   {w['beschreibung'][:70]}" if a.lang else ""))
 
 
 def cmd_agenten_check(a):
@@ -2833,7 +2906,7 @@ def sperre_zurueck(warten_s: int = 1800) -> None:
         git("checkout", "-q", "-f", "main", check=False)  # ein anderer Lauf kann auf einem Branch geendet haben
 
 
-OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen"}
+OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen", "nahaus-werkzeuge"}
 
 
 def main():
@@ -2876,6 +2949,11 @@ def main():
     s.add_argument("slug", nargs="?")
     s.set_defaults(f=cmd_modell_test)
     sub.add_parser("zugangsdaten").set_defaults(f=cmd_zugangsdaten)
+    s = sub.add_parser("nahaus-werkzeuge", help="alle Nahaus-Werkzeuge mit Einordnung (lesen/schreiben/heikel/nie)")
+    s.add_argument("--klasse", choices=["lesen", "schreiben", "nur-exakt", "nie"])
+    s.add_argument("--lang", action="store_true", help="mit Beschreibung")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(f=cmd_nahaus_werkzeuge)
     sub.add_parser("nach-start").set_defaults(f=cmd_nach_start)
     s = sub.add_parser("testfragen")
     s.add_argument("slug", nargs="?")

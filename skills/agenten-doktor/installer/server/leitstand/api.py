@@ -9,6 +9,9 @@ Sicherheit:
 - Laeuft nur im Docker-Netz "web" (Caddy, Rocket.Chat). Agenten erreichen den Dienst nicht direkt.
 - Caddy verlangt die Anmeldung und setzt X-Leitstand-Benutzer. Antworten darf nur INHABER_BENUTZER.
 - POST nur mit Content-Type application/json und X-Leitstand: 1, nur auf Karten aus dem aktuellen Stand.
+- Nahaus-Freigaben: die Nahaus-Wache legt schreibende Aufrufe in daten/leitstand/nahaus-freigaben/offen/ ab.
+  Der Inhaber sieht Werkzeug und Daten und entscheidet; die Entscheidung (mit Pruefsumme) landet in
+  entscheidungen/, die Wache fuehrt nur Aufrufe aus, deren Pruefsumme passt. Agenten kommen an keinen der Ordner.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ RC_URL = os.environ.get("RC_URL", "http://rocketchat:3000").rstrip("/")
 INHABER = os.environ.get("INHABER_BENUTZER", "inhaber")
 TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
 CACHE_SEK = 20
+FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
 
 KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
 OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
@@ -168,7 +172,7 @@ def lage_bauen() -> dict:
     except (OSError, ValueError):
         status = {}
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
-            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "team": team, "status": status, "fehler": fehler,
+            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
 
 
@@ -191,6 +195,62 @@ def entwuerfe_lesen(bots: dict) -> list:
                       "grund": d.get("empfaenger_grund", ""), "pruefsumme": str(d.get("pruefsumme", ""))[:64],
                       "zeit": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()})
     return sorted(liste, key=lambda x: x["zeit"], reverse=True)[:40]
+
+
+def nahaus_lesen(bots: dict) -> list:
+    """Offene Nahaus-Freigaben (daten/leitstand/nahaus-freigaben/offen/*.json) und die letzten erledigten."""
+    liste = []
+    for ordner in ("offen", "erledigt"):
+        for f in (DATEN / "nahaus-freigaben" / ordner).glob("N-*.json"):
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not FREIGABE_ID.match(str(d.get("id", ""))):
+                continue
+            b = bots.get(d.get("agent"), {})
+            argumente = json.dumps(d.get("argumente"), ensure_ascii=False, indent=1) if ordner == "offen" else ""
+            liste.append({"id": d["id"], "agent": d.get("agent", ""), "agent_name": b.get("name", d.get("agent", "")),
+                          "emoji": b.get("emoji", "🏠"), "werkzeug": str(d.get("werkzeug", ""))[:120],
+                          "argumente": argumente, "vollstaendig": len(argumente) <= 12000,
+                          "pruefsumme": str(d.get("pruefsumme", ""))[:64], "stand": "wartet" if ordner == "offen" else str(d.get("stand", "")),
+                          "ergebnis": str(d.get("ergebnis", ""))[:500], "von": str(d.get("von", ""))[:80],
+                          "zeit": datetime.fromtimestamp(float(d.get("erledigt_zeit") or d.get("zeit") or 0), tz=timezone.utc).isoformat()})
+    offen = sorted([x for x in liste if x["stand"] == "wartet"], key=lambda x: x["zeit"])
+    erledigt = sorted([x for x in liste if x["stand"] != "wartet"], key=lambda x: x["zeit"], reverse=True)[:20]
+    return offen + erledigt
+
+
+def nahaus_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
+    fid, summe, entscheidung = str(d.get("id") or ""), str(d.get("pruefsumme") or ""), d.get("entscheidung")
+    if not FREIGABE_ID.match(fid) or entscheidung not in ("ja", "nein") or not re.fullmatch(r"[0-9a-f]{64}", summe):
+        return 400, {"fehler": "ungueltige Freigabe"}
+    try:
+        offen = json.loads((DATEN / "nahaus-freigaben" / "offen" / f"{fid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 404, {"fehler": "Freigabe nicht (mehr) offen"}
+    if offen.get("pruefsumme") != summe:
+        return 409, {"fehler": "Die Freigabe hat sich geaendert. Neu laden und noch einmal pruefen."}
+    if len(json.dumps(offen.get("argumente"), ensure_ascii=False, indent=1)) > 12000 and entscheidung == "ja":
+        return 400, {"fehler": "Zu gross, um sie hier vollstaendig zu pruefen. Bitte ablehnen und kleiner vorlegen lassen."}
+    ziel = DATEN / "nahaus-freigaben" / "entscheidungen"
+    ziel.mkdir(parents=True, exist_ok=True)
+    tmp = ziel / f".{fid}.neu"
+    tmp.write_text(json.dumps({"id": fid, "pruefsumme": summe, "entscheidung": entscheidung, "von": benutzer,
+                               "zeit": time.time()}), encoding="utf-8")
+    os.replace(tmp, ziel / f"{fid}.json")
+    protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer, "nahaus_freigabe": fid,
+               "agent": offen.get("agent"), "werkzeug": offen.get("werkzeug"), "entscheidung": entscheidung})
+    b = konfig().get("bots", {}).get(offen.get("agent"), {})
+    if b.get("rid") and rc_kopf():  # Agent aufwecken; die Entscheidung selbst gilt auch ohne diese Nachricht
+        text = (f"@{offen['agent']} Nahaus-Freigabe {fid} ({offen.get('werkzeug')}): "
+                + ("freigegeben, die Nahaus-Wache fuehrt sie jetzt aus." if entscheidung == "ja" else "abgelehnt, nichts geaendert.")
+                + " Ergebnis mit nahaus_freigabe_status pruefen.")
+        try:
+            rc("POST", "chat.postMessage", {"roomId": b["rid"], "text": text})
+        except RuntimeError:
+            pass
+    return 200, {"ok": True}
 
 
 def lage(frisch: bool = False) -> dict:
@@ -232,6 +292,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return self.senden(502, {"fehler": str(e)[:200]})
             d["benutzer"], d["darf_antworten"] = self.benutzer(), self.benutzer() == INHABER and d["rc_bereit"]
+            d["darf_freigeben"] = self.benutzer() == INHABER
             return self.senden(200, d)
         if pfad == "/api/gesund":
             return self.senden(200, {"ok": True})
@@ -244,7 +305,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.senden(404, {"fehler": "unbekannt"})
 
     def do_POST(self):
-        if urllib.parse.urlsplit(self.path).path != "/api/antwort":
+        pfad = urllib.parse.urlsplit(self.path).path
+        if pfad not in ("/api/antwort", "/api/nahaus"):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
@@ -255,6 +317,10 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
         except ValueError:
             return self.senden(400, {"fehler": "kein JSON"})
+        if pfad == "/api/nahaus":
+            code, antwort = nahaus_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
+            lage(frisch=True)
+            return self.senden(code, antwort)
         text = str(d.get("text") or "").strip()
         if not text or len(text) > 2000:
             return self.senden(400, {"fehler": "Text fehlt oder ist zu lang"})

@@ -2,5 +2,8 @@
 # Freigabe richtet sich nach SCHNITTSTELLEN.md Abschnitt 6, nicht nach dieser Datei.
 lesen: ["team/**", "agenten/vera/**"]
 vorschlagen: ["agenten/vera/wissen/**", "agenten/vera/beispiele/**", "agenten/vera/testfragen.yaml", "team/objekte/**"]
-# Schreibende Nahaus-Werkzeuge (Namen oder Muster mit *). Nur der Eigentuemer aendert diese Zeile, Loeschen bleibt immer gesperrt.
-# nahaus_schreiben: [nahaus_post_api_v2_properties, nahaus_post_api_v2_units]
+# Schreibende Nahaus-Werkzeuge. Nur der Eigentuemer aendert diese Zeilen, Loeschen bleibt immer gesperrt.
+# Welche es gibt: doktor nahaus-werkzeuge. * nur am Ende hinter einem ganzen Pfad, Heikles nur mit exaktem Namen.
+# nahaus_schreiben: jeder Aufruf wartet auf "Freigeben" im Leitstand (Standard, Vera liest Mails).
+# nahaus_schreiben: [nahaus_post_api_v2_tasks, nahaus_post_api_v2_tasks_by_taskid_notes]
+# nahaus_direkt: sofort, ohne Freigabe. Nur fuer Agenten ohne Postfach.

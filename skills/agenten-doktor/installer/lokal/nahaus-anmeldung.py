@@ -43,11 +43,14 @@ Ablauf:
      Konto: Nahaus verbindet nur API-Benutzer) und klicke auf Verbinden. Das Passwort tippt ein Mensch.
   3. Client-ID und Refresh-Token landen nur im Schluesselbund (Dienst {KC_DIENST}, Konten
      <projekt>/nahaus-client-id und <projekt>/nahaus-refresh-token), nie in der Ausgabe.
-     Ein Pruefaufruf zeigt danach, wie viele Werkzeuge Nahaus anbietet und wie viele davon lesend sind.
+     Erst danach zeigt ein Pruefaufruf, wie viele Werkzeuge Nahaus anbietet und wie viele davon lesend sind
+     (scheitert er, bleibt die Anmeldung trotzdem gespeichert).
   Danach auf den Server, je Wert per Pipe:
     security find-generic-password -s {KC_DIENST} -a <projekt>/nahaus-client-id -w | ssh root@<host> doktor geheimnis-setzen NAHAUS_CLIENT_ID
     security find-generic-password -s {KC_DIENST} -a <projekt>/nahaus-refresh-token -w | ssh root@<host> doktor geheimnis-setzen NAHAUS_REFRESH_TOKEN
-  und doktor abgleich. Die Nahaus-Wache laesst nur lesende Werkzeuge durch.
+  und doktor abgleich. Die Nahaus-Wache laesst Lesendes durch, Schreibendes nur nach rechte.yaml
+  (nahaus_schreiben mit Freigabe im Leitstand, nahaus_direkt ohne), Loeschen nie. Uebersicht auf dem
+  Server: doktor nahaus-werkzeuge.
 
 Projekt: --projekt oder Umgebung DOKTOR_PROJEKT (Standard: agenten).
 Exit-Codes: 0 verbunden, 1 Fehler, 2 falscher Aufruf.
@@ -148,9 +151,20 @@ class _Rueckruf(BaseHTTPRequestHandler):
         pass
 
 
+NIE = re.compile(r"(^auth_|login|logout|token|password|passwort|secret)", re.I)
+LOESCHEN = re.compile(r"(delete|remove|destroy|purge)", re.I)
+METHODE = re.compile(r"^nahaus_(get|post|put|patch|delete|head|options)_", re.I)
+
+
 def lesend(name):
+    """Dieselbe Regel wie lesend() der Nahaus-Wache (nur nach dem Namen; die Wache prueft zusaetzlich die Hinweise)."""
+    if NIE.search(name) or LOESCHEN.search(name):
+        return False
+    m = METHODE.match(name)
+    if m:
+        return m.group(1).lower() == "get"
     n = name.lower()
-    return not re.search(r"(^auth_|login|token|password)", n) and (n.startswith(LESEND_PRAEFIX) or n.endswith(LESEND_SUFFIX))
+    return n.startswith(LESEND_PRAEFIX) or n.endswith(LESEND_SUFFIX)
 
 
 def pruefen(zugriff):
@@ -221,11 +235,17 @@ def anmelden(projekt, browser=True):
     antwort = _json(roh)
     if s != 200 or not antwort.get("refresh_token") or not antwort.get("access_token"):
         raise Fehler(f"Nahaus lehnt den Tausch des Freigabecodes ab ({antwort.get('error') or f'HTTP {s}'}).")
-    gesamt, lesende = pruefen(antwort["access_token"])
+    # Erst sichern, dann pruefen: der Freigabecode ist verbraucht, ein Fehler im Pruefaufruf darf die Anmeldung nicht kosten.
     kc_schreiben(projekt, "nahaus-client-id", cid)
     kc_schreiben(projekt, "nahaus-refresh-token", antwort["refresh_token"])
     print(f"Client-ID und Refresh-Token im Schluesselbund gespeichert (Dienst {KC_DIENST}, Konten {projekt}/nahaus-...).")
-    print(f"Verbunden: Nahaus bietet {gesamt} Werkzeuge, davon {lesende} lesend (nur diese laesst die Wache durch).")
+    try:
+        gesamt, lesende = pruefen(antwort["access_token"])
+    except (Fehler, OSError, ValueError) as e:
+        print(f"Pruefaufruf gescheitert ({e}). Die Anmeldung ist gespeichert; den Stand zeigt spaeter doktor check.")
+        return 0
+    print(f"Verbunden: Nahaus bietet {gesamt} Werkzeuge, davon {lesende} lesend. Schreibende gibt nur rechte.yaml frei "
+          "(Uebersicht: doktor nahaus-werkzeuge).")
     return 0
 
 
