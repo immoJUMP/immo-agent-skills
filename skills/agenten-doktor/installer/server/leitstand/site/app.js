@@ -1,7 +1,10 @@
 "use strict";
 // Leitstand: holt /api/lage, zeigt Entscheidungskarten, schickt Antworten an /api/antwort.
 const $ = (s, w = document) => w.querySelector(s);
-let lage = null, filter = "offen", gesendet = new Set();
+let lage = null, filter = "offen";
+// Karte -> Zahl der Menschen-Nachrichten im Verlauf beim Senden. Bis eine neue erscheint, zeigt die Karte "gesendet".
+const gesendet = new Map();
+const menschen = k => (k.verlauf || []).filter(e => e.art === "mensch").length;
 
 function alter(iso) {
   if (!iso) return "";
@@ -31,18 +34,19 @@ function chatLink(k) {
   return lage && lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(k.raum)}?msg=${encodeURIComponent(k.id)}` : "#";
 }
 
-async function antworten(k, text, knoepfe) {
+async function antworten(k, text, knoepfe, art = "entscheidung") {
   knoepfe.forEach(b => (b.disabled = true));
   try {
     const r = await fetch("/api/antwort", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
-      body: JSON.stringify({ karte: k.id, text }),
+      body: JSON.stringify({ karte: k.id, text, art }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
-    gesendet.add(k.id);
-    melden(`An ${k.agent_name} geschickt. Die Rückmeldung erscheint hier.`);
+    gesendet.set(k.id, menschen(k));
+    melden(art === "rueckfrage" ? `Rückfrage an ${k.agent_name} geschickt. Die Karte bleibt offen, die Antwort erscheint hier.`
+                                : `An ${k.agent_name} geschickt. Die Rückmeldung erscheint hier.`);
     setTimeout(laden, 1500);
   } catch (e) {
     melden(`Nicht gesendet: ${e.message}`, true);
@@ -53,16 +57,21 @@ async function antworten(k, text, knoepfe) {
 function karteBauen(k) {
   const el = $("#vorlage-karte").content.firstElementChild.cloneNode(true);
   el.classList.toggle("dringend", k.dringend);
-  el.classList.toggle("beantwortet", k.status !== "offen");
-  $(".marke", el).textContent = k.status !== "offen" ? "BEANTWORTET" : k.dringend ? "DRINGEND" : "ENTSCHEIDUNG";
+  el.classList.toggle("beantwortet", k.status === "beantwortet");
+  el.classList.toggle("rueckfrage", k.status === "rueckfrage");
+  el.classList.toggle("antwort", k.status === "antwort");
+  $(".marke", el).textContent = { beantwortet: "BEANTWORTET", rueckfrage: "RÜCKFRAGE GESTELLT", antwort: "ANTWORT DA" }[k.status]
+    || (k.dringend ? "DRINGEND" : "ENTSCHEIDUNG");
   $(".agent", el).textContent = `${k.emoji} ${k.agent_name}`;
   $(".alter", el).textContent = alter(k.zeit);
   $(".titel", el).textContent = k.titel;
   $(".vorgang", el).textContent = `Vorgang ${k.vorgang}` + (k.fruehere.length ? ` · ${k.fruehere.length} frühere Karte${k.fruehere.length > 1 ? "n" : ""} zusammengefasst` : "");
   feld($(".lage", el), "Lage", k.lage);
-  feld($(".vorschlag", el), "Vorschlag", k.vorschlag);
+  feld($(".vorschlag", el), k.vorschlag_neu ? "Vorschlag (neu)" : "Vorschlag", k.vorschlag);
 
-  const darf = lage.darf_antworten && k.status === "offen" && !gesendet.has(k.id);
+  if (gesendet.has(k.id) && menschen(k) > gesendet.get(k.id)) gesendet.delete(k.id);
+  const unterwegs = gesendet.has(k.id);
+  const darf = lage.darf_antworten && k.status !== "beantwortet" && !unterwegs;
   const knoepfe = [];
   const opt = $(".optionen", el);
   if (darf) {
@@ -79,23 +88,29 @@ function karteBauen(k) {
       opt.append(b); knoepfe.push(b);
     });
     el.querySelectorAll(".aktionen .knopf").forEach(b => { b.onclick = () => antworten(k, b.dataset.text, knoepfe); knoepfe.push(b); });
-    const form = $(".eigene", el), inp = $("input", form);
-    knoepfe.push($("button", form));
+    const form = $(".eigene", el), inp = $("input", form), frage = $(".frage", form);
+    knoepfe.push($("button[type=submit]", form), frage);
     form.onsubmit = ev => { ev.preventDefault(); const t = inp.value.trim(); if (t) antworten(k, t, knoepfe); };
+    frage.onclick = () => {
+      const t = inp.value.trim();
+      if (!t) { inp.focus(); melden("Schreib erst deine Frage ins Feld, dann „Rückfrage“."); return; }
+      antworten(k, t, knoepfe, "rueckfrage");
+    };
   } else {
     opt.remove(); $(".aktionen", el).remove(); $(".eigene", el).remove();
   }
 
   const v = $(".verlauf", el);
-  if (k.mensch) v.append(blase("mensch", k.mensch));
-  if (k.rueckmeldung && (!k.mensch || k.rueckmeldung.zeit > k.mensch.zeit)) v.append(blase("agent", k.rueckmeldung));
-  else if (k.mensch) v.append(blase("agent", { wer: k.agent_name, text: "Noch keine Rückmeldung.", zeit: "" }));
-  if (gesendet.has(k.id) && !k.mensch) v.append(blase("mensch", { wer: "Du", text: "Gesendet, wird gleich angezeigt.", zeit: "" }));
+  (k.verlauf || []).forEach(e => v.append(blase(e.art, e.rueckfrage ? { ...e, wer: `${e.wer} · Rückfrage` } : e)));
+  if (unterwegs) v.append(blase("mensch", { wer: "Du", text: "Gesendet, wird gleich angezeigt.", zeit: "" }));
+  else if (k.status === "rueckfrage") v.append(blase("agent", { wer: k.agent_name, text: "Noch keine Antwort auf deine Rückfrage.", zeit: "" }));
+  else if (k.status === "beantwortet" && k.verlauf && k.verlauf.length && k.verlauf[k.verlauf.length - 1].art === "mensch")
+    v.append(blase("agent", { wer: k.agent_name, text: "Noch keine Rückmeldung.", zeit: "" }));
 
   const fuss = $(".fuss", el);
   const a = document.createElement("a"); a.href = chatLink(k); a.target = "_blank"; a.rel = "noopener"; a.textContent = "Im Chat öffnen";
   fuss.append(a);
-  if (!lage.darf_antworten && k.status === "offen") fuss.append(document.createTextNode(" · Nur lesen"));
+  if (!lage.darf_antworten && k.status !== "beantwortet") fuss.append(document.createTextNode(" · Nur lesen"));
   return el;
 }
 

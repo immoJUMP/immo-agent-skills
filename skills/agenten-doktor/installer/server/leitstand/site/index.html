@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Leitstand">
 <link rel="manifest" href="/manifest.json">
-<link rel="stylesheet" href="/app.css?v=1">
+<link rel="stylesheet" href="/app.css?v=2">
 <title>Leitstand</title>
 </head>
 <body>
@@ -66,8 +66,9 @@
       <button class="knopf leise" data-text="Erledige ich selbst. Du musst nichts weiter tun.">Erledige ich selbst</button>
     </div>
     <form class="eigene">
-      <input type="text" maxlength="2000" placeholder="Eigene Nachricht an den Agenten" aria-label="Eigene Nachricht">
-      <button class="knopf" type="submit">Senden</button>
+      <input type="text" maxlength="2000" placeholder="Antwort oder Rückfrage an den Agenten" aria-label="Antwort oder Rückfrage">
+      <button class="knopf leise frage" type="button" title="Frage stellen, die Karte bleibt offen">Rückfrage</button>
+      <button class="knopf" type="submit" title="Antwort geben, die Karte gilt als entschieden">Antworten</button>
     </form>
     <div class="verlauf"></div>
     <p class="fuss"></p>
@@ -75,6 +76,6 @@
 </template>
 
 <div id="meldung" class="meldung" role="status" hidden></div>
-<script src="/app.js?v=2"></script>
+<script src="/app.js?v=3"></script>
 </body>
 </html>

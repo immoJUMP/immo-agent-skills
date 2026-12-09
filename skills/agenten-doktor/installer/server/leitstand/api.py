@@ -12,6 +12,8 @@ Sicherheit:
 - Nahaus-Freigaben: die Nahaus-Wache legt schreibende Aufrufe in daten/leitstand/nahaus-freigaben/offen/ ab.
   Der Inhaber sieht Werkzeug und Daten und entscheidet; die Entscheidung (mit Pruefsumme) landet in
   entscheidungen/, die Wache fuehrt nur Aufrufe aus, deren Pruefsumme passt. Agenten kommen an keinen der Ordner.
+- Rueckfragen: Fragt der Inhaber im Thread nach (Knopf "Rueckfrage" oder eine Nachricht, die mit "Rueckfrage" beginnt
+  oder mit "?" endet), bleibt die Karte offen, bis er danach entscheidet. Im Zweifel bleibt eine Karte offen.
 - Mail-Entwuerfe: Die Postfach-Wache legt jeden Entwurf als Karte in daten/leitstand/entwuerfe/ ab. Der Inhaber
   kann ihn hier senden oder verwerfen; die Entscheidung (mit Pruefsumme) landet in entwuerfe/entscheidungen/,
   die Postfach-Wache sendet nur, wenn der Entwurf in Gmail noch genau der Karte entspricht.
@@ -41,6 +43,9 @@ ENTWURF_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 ENTWURF_ANZEIGE = 8000  # Zeichen, die der Leitstand zeigt. Laengere Entwuerfe nur in Gmail senden.
 
 KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
+ERWAEHNUNG_RE = re.compile(r"^(?:\s*@[\w.-]+[,:]?)+\s*")
+RUECKFRAGE_HINWEIS = "(Bitte hier im Thread beantworten und noch nichts ausführen. Ich entscheide danach.)"
+OFFEN = ("offen", "rueckfrage", "antwort")
 OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
 DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
@@ -97,8 +102,15 @@ def karte_lesen(text: str) -> dict | None:
         return None
     k = {"dringend": m.group(2) == "DRINGEND", "vorgang": m.group(3).strip(), "titel": m.group(4).strip(" *") or "(ohne Titel)",
          "lage": "", "vorschlag": "", "optionen": []}
-    for z in zeilen[1:]:
-        z2 = z.lstrip("*_ ").replace("**", "")
+    k.update(felder_lesen(zeilen[1:]))
+    return k
+
+
+def felder_lesen(zeilen: list) -> dict:
+    """Zeilen "Lage:", "Vorschlag:", "Optionen:" einer Karte oder eines Nachtrags im Thread."""
+    k: dict = {}
+    for z in zeilen:
+        z2 = z.strip().lstrip("*_ ").replace("**", "")
         for feld in ("Lage", "Vorschlag", "Optionen"):
             if z2.lower().startswith(feld.lower() + ":"):
                 wert = z2.split(":", 1)[1].strip()
@@ -107,6 +119,50 @@ def karte_lesen(text: str) -> dict | None:
                 else:
                     k[feld.lower()] = wert[:600]
     return k
+
+
+def ohne_erwaehnung(text: str) -> str:
+    return ERWAEHNUNG_RE.sub("", text or "", count=1).strip()
+
+
+def ist_rueckfrage(text: str) -> bool:
+    """Frage statt Entscheidung? Beginnt mit "Rueckfrage"/"Frage" oder endet mit "?". Im Zweifel: Frage (Karte bleibt offen)."""
+    t = ohne_erwaehnung(text).replace(RUECKFRAGE_HINWEIS, "").strip()
+    if re.match(r"(?i)^(r(ü|ue)ckfrage|frage)\b", t):
+        return True
+    if re.match(r"(?i)^entscheidung\s*:", t):
+        return False
+    return t.endswith("?")
+
+
+def thread_auswerten(k: dict, nachrichten: list, bot_ids: set) -> None:
+    """Ganzer Verlauf im Thread, Status der Karte und ein neuer Vorschlag des Agenten nach einer Rueckfrage."""
+    verlauf, letzte_mensch = [], None
+    for n in nachrichten:
+        wer = n.get("u", {})
+        art = "agent" if wer.get("_id") in bot_ids else "mensch"
+        voll = n.get("msg") or ""
+        anzeige = ohne_erwaehnung(voll).replace(RUECKFRAGE_HINWEIS, "").strip() if art == "mensch" else voll
+        verlauf.append({"art": art, "wer": wer.get("name") or wer.get("username", ""), "text": anzeige[:1500],
+                        "zeit": (zeit(n.get("ts")) or datetime.now(timezone.utc)).isoformat(),
+                        "rueckfrage": art == "mensch" and ist_rueckfrage(voll)})
+        if art == "mensch":
+            letzte_mensch = len(verlauf) - 1
+        else:
+            neu = felder_lesen(voll.splitlines())
+            if neu.get("vorschlag") or neu.get("optionen"):
+                k.update({f: neu[f] for f in ("lage", "vorschlag", "optionen") if f in neu})
+                k["vorschlag_neu"] = True
+    k["verlauf"] = verlauf[-12:]
+    k["mensch"] = next((e for e in reversed(verlauf) if e["art"] == "mensch"), None)
+    k["rueckmeldung"] = next((e for e in reversed(verlauf) if e["art"] == "agent"), None)
+    k["menschen_antwort"] = letzte_mensch is not None
+    if letzte_mensch is None:
+        k["status"] = "offen"
+    elif verlauf[letzte_mensch]["rueckfrage"]:
+        k["status"] = "antwort" if any(e["art"] == "agent" for e in verlauf[letzte_mensch + 1:]) else "rueckfrage"
+    else:
+        k["status"] = "beantwortet"
 
 
 def lage_bauen() -> dict:
@@ -137,25 +193,15 @@ def lage_bauen() -> dict:
             karten.append(k)
         team.append({"slug": slug, "name": b.get("name", slug), "rolle": b.get("rolle", ""), "emoji": b.get("emoji", "🤖"),
                      "raum": b.get("raum", slug), "letzte": letzte.isoformat() if letzte else ""})
-    # Thread lesen: Antwort des Menschen und Rueckmeldung des Agenten
+    # Thread lesen: ganzer Verlauf (die neuesten 50), Rueckfragen und Antworten
     for k in karten:
         if not k["antworten"]:
             continue
         try:
-            d = rc("GET", f"chat.getThreadMessages?tmid={urllib.parse.quote(k['id'])}&count=50&sort=" + urllib.parse.quote('{"ts":1}'))
+            d = rc("GET", f"chat.getThreadMessages?tmid={urllib.parse.quote(k['id'])}&count=50&sort=" + urllib.parse.quote('{"ts":-1}'))
         except RuntimeError:
             continue
-        mensch, agent = None, None
-        for n in d.get("messages") or []:
-            wer = n.get("u", {})
-            eintrag = {"wer": wer.get("name") or wer.get("username", ""), "text": (n.get("msg") or "")[:500],
-                       "zeit": (zeit(n.get("ts")) or datetime.now(timezone.utc)).isoformat()}
-            if wer.get("_id") in bot_ids:
-                agent = eintrag
-            else:
-                mensch = eintrag
-        k["mensch"], k["rueckmeldung"] = mensch, agent
-        k["menschen_antwort"] = mensch is not None
+        thread_auswerten(k, sorted(d.get("messages") or [], key=lambda n: zeit(n.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)), bot_ids)
     # Dubletten: gleicher Vorgang = eine Karte, die neueste fuehrt
     gruppen: dict = {}
     for k in sorted(karten, key=lambda x: x["zeit"], reverse=True):
@@ -169,9 +215,11 @@ def lage_bauen() -> dict:
             gruppen[schluessel] = k
     zusammen = list(gruppen.values())
     for k in zusammen:
-        k["status"] = "beantwortet" if k["menschen_antwort"] else "offen"
-    offen = sorted([k for k in zusammen if k["status"] == "offen"], key=lambda x: (not x["dringend"], x["zeit"]))
-    erledigt = sorted([k for k in zusammen if k["status"] != "offen"], key=lambda x: x["zeit"], reverse=True)[:40]
+        k.setdefault("status", "beantwortet" if k["menschen_antwort"] else "offen")
+        k.setdefault("verlauf", [])
+    offen = sorted([k for k in zusammen if k["status"] in OFFEN],
+                   key=lambda x: (not x["dringend"], x["status"] == "rueckfrage", x["zeit"]))
+    erledigt = sorted([k for k in zusammen if k["status"] not in OFFEN], key=lambda x: x["zeit"], reverse=True)[:40]
     try:
         status = json.loads((DATEN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -373,20 +421,25 @@ class Handler(BaseHTTPRequestHandler):
             lage(frisch=True)
             return self.senden(code, antwort)
         text = str(d.get("text") or "").strip()
+        art = d.get("art") or "entscheidung"
         if not text or len(text) > 2000:
             return self.senden(400, {"fehler": "Text fehlt oder ist zu lang"})
+        if art not in ("entscheidung", "rueckfrage"):
+            return self.senden(400, {"fehler": "unbekannte Art"})
         aktuell = lage()
         karte = next((k for k in aktuell["offen"] + aktuell["erledigt"] if k["id"] == d.get("karte")), None)
         if not karte:
             return self.senden(404, {"fehler": "Karte nicht (mehr) im Leitstand"})
         try:
-            r = rc("POST", "chat.postMessage", {"roomId": karte["rid"], "tmid": karte["id"], "text": f"@{karte['agent']} {text}"})
+            nachricht = (f"@{karte['agent']} Rückfrage: {re.sub(r'(?i)^r(ü|ue)ckfrage\s*:?\s*', '', text)}\n{RUECKFRAGE_HINWEIS}"
+                         if art == "rueckfrage" else f"@{karte['agent']} {text}")
+            r = rc("POST", "chat.postMessage", {"roomId": karte["rid"], "tmid": karte["id"], "text": nachricht})
         except RuntimeError as e:
             return self.senden(502, {"fehler": str(e)})
         if not r.get("success"):
             return self.senden(502, {"fehler": "Rocket.Chat hat die Antwort nicht angenommen"})
         protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": self.benutzer(), "karte": karte["id"],
-                   "agent": karte["agent"], "vorgang": karte["vorgang"], "text": text})
+                   "agent": karte["agent"], "vorgang": karte["vorgang"], "art": art, "text": text})
         lage(frisch=True)
         return self.senden(200, {"ok": True})
 
