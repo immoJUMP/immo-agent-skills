@@ -12,6 +12,9 @@ Sicherheit:
 - Nahaus-Freigaben: die Nahaus-Wache legt schreibende Aufrufe in daten/leitstand/nahaus-freigaben/offen/ ab.
   Der Inhaber sieht Werkzeug und Daten und entscheidet; die Entscheidung (mit Pruefsumme) landet in
   entscheidungen/, die Wache fuehrt nur Aufrufe aus, deren Pruefsumme passt. Agenten kommen an keinen der Ordner.
+- Mail-Entwuerfe: Die Postfach-Wache legt jeden Entwurf als Karte in daten/leitstand/entwuerfe/ ab. Der Inhaber
+  kann ihn hier senden oder verwerfen; die Entscheidung (mit Pruefsumme) landet in entwuerfe/entscheidungen/,
+  die Postfach-Wache sendet nur, wenn der Entwurf in Gmail noch genau der Karte entspricht.
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ INHABER = os.environ.get("INHABER_BENUTZER", "inhaber")
 TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
 CACHE_SEK = 20
 FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
+ENTWURF_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
+ENTWURF_ANZEIGE = 8000  # Zeichen, die der Leitstand zeigt. Laengere Entwuerfe nur in Gmail senden.
 
 KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
 OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
@@ -191,8 +196,13 @@ def entwuerfe_lesen(bots: dict) -> list:
         liste.append({"id": str(d.get("entwurf_id", f.stem))[:80], "agent": d.get("agent", ""),
                       "agent_name": b.get("name", d.get("agent", "")), "emoji": b.get("emoji", "✉️"),
                       "an": str(d.get("an", ""))[:200], "betreff": str(d.get("betreff", ""))[:300],
-                      "text": str(d.get("text", ""))[:4000], "dmarc": d.get("dmarc", ""),
+                      "text": str(d.get("text", ""))[:ENTWURF_ANZEIGE], "vollstaendig": len(str(d.get("text", ""))) <= ENTWURF_ANZEIGE,
+                      "dmarc": d.get("dmarc", ""),
                       "grund": d.get("empfaenger_grund", ""), "pruefsumme": str(d.get("pruefsumme", ""))[:64],
+                      "stand": ("verfallen" if not d.get("stand") and f.stat().st_mtime < time.time() - 7 * 86400
+                                else str(d.get("stand") or "wartet")[:20]),
+                      "ergebnis": str(d.get("ergebnis", ""))[:300],
+                      "entschieden": (DATEN / "entwuerfe" / "entscheidungen" / f.name).exists(),
                       "zeit": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()})
     return sorted(liste, key=lambda x: x["zeit"], reverse=True)[:40]
 
@@ -219,6 +229,43 @@ def nahaus_lesen(bots: dict) -> list:
     offen = sorted([x for x in liste if x["stand"] == "wartet"], key=lambda x: x["zeit"])
     erledigt = sorted([x for x in liste if x["stand"] != "wartet"], key=lambda x: x["zeit"], reverse=True)[:20]
     return offen + erledigt
+
+
+def entwurf_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
+    """Senden oder Verwerfen eines Mail-Entwurfs. Ausfuehren macht die Postfach-Wache, nicht der Leitstand."""
+    eid, summe, entscheidung = str(d.get("id") or ""), str(d.get("pruefsumme") or ""), d.get("entscheidung")
+    if not ENTWURF_ID.match(eid) or entscheidung not in ("ja", "nein") or not re.fullmatch(r"[0-9a-f]{64}", summe):
+        return 400, {"fehler": "ungueltige Entscheidung"}
+    try:
+        karte = json.loads((DATEN / "entwuerfe" / f"{eid}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 404, {"fehler": "Entwurf nicht (mehr) im Leitstand"}
+    if karte.get("pruefsumme") != summe:
+        return 409, {"fehler": "Der Entwurf hat sich geaendert. Neu laden und noch einmal pruefen."}
+    if (karte.get("stand") or "wartet") != "wartet":
+        return 409, {"fehler": "Schon entschieden."}
+    if entscheidung == "ja" and len(str(karte.get("text", ""))) > ENTWURF_ANZEIGE:
+        return 409, {"fehler": "Zu lang, um ihn hier vollstaendig zu pruefen. Bitte in Gmail senden."}
+    ziel = DATEN / "entwuerfe" / "entscheidungen"
+    ziel.mkdir(parents=True, exist_ok=True)
+    if (ziel / f"{eid}.json").exists():
+        return 409, {"fehler": "Schon entschieden, die Postfach-Wache arbeitet daran."}
+    tmp = ziel / f".{eid}.neu"
+    tmp.write_text(json.dumps({"id": eid, "pruefsumme": summe, "entscheidung": entscheidung, "von": benutzer,
+                               "zeit": time.time()}), encoding="utf-8")
+    os.replace(tmp, ziel / f"{eid}.json")
+    protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer, "entwurf": eid,
+               "agent": karte.get("agent"), "an": karte.get("an"), "entscheidung": entscheidung})
+    b = konfig().get("bots", {}).get(karte.get("agent"), {})
+    if b.get("rid") and rc_kopf():  # Agent erfaehrt es; die Entscheidung gilt auch ohne diese Nachricht
+        text = (f"@{karte['agent']} Entwurf an {karte.get('an')} (\"{str(karte.get('betreff', ''))[:80]}\"): "
+                + ("vom Inhaber zum Senden freigegeben, die Postfach-Wache schickt ihn jetzt ab."
+                   if entscheidung == "ja" else "vom Inhaber verworfen, nicht gesendet."))
+        try:
+            rc("POST", "chat.postMessage", {"roomId": b["rid"], "text": text})
+        except RuntimeError:
+            pass
+    return 200, {"ok": True}
 
 
 def nahaus_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
@@ -306,7 +353,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pfad = urllib.parse.urlsplit(self.path).path
-        if pfad not in ("/api/antwort", "/api/nahaus"):
+        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf"):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
@@ -317,6 +364,10 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
         except ValueError:
             return self.senden(400, {"fehler": "kein JSON"})
+        if pfad == "/api/entwurf":
+            code, antwort = entwurf_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
+            lage(frisch=True)
+            return self.senden(code, antwort)
         if pfad == "/api/nahaus":
             code, antwort = nahaus_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
             lage(frisch=True)

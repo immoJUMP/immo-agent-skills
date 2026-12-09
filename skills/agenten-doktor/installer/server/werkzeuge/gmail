@@ -722,7 +722,7 @@ def cmd_entwurf(g, a):
         print(f"Antwort auf Nachricht {a.antwort_auf} im Thread {thread_id}.")
     if antwort.get("pruefsumme"):
         print(f"Karte im Leitstand, Prüfsumme {antwort['pruefsumme'][:12]}.")
-    print("Nicht gesendet. Prüfen und Senden macht ein Mensch in Gmail.")
+    print("Nicht gesendet. Der Inhaber prüft die Karte im Leitstand und sendet mit einem Klick (oder in Gmail).")
     for h in hinweise:
         print("Hinweis: " + h)
     return 0
@@ -826,7 +826,7 @@ def main(argv=None):
         return 0
     if argv[0].lower() in ("senden", "versenden", "abschicken", "antworten", "weiterleiten"):
         print("Es gibt keinen Sendebefehl. Lege mit gmail entwurf einen Entwurf an. "
-              "Prüfen und Senden macht ein Mensch in Gmail.", file=sys.stderr)
+              "Der Inhaber prüft ihn im Leitstand und sendet mit einem Klick.", file=sys.stderr)
         return EXIT_AUFRUF
     try:
         args = _parser().parse_args(argv)

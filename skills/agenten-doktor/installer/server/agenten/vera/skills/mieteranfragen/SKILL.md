@@ -24,7 +24,7 @@ description: "Sichtet ungelesene Mails von Mietern, ordnet das Anliegen ein (Sch
    - Zahlung: Stand nur nennen, wenn eindeutig. Keine Raten, keine Stundung zusagen.
    - Kündigung: Eingang bestätigen, keine Aussage zu Wirksamkeit, Fristen oder Auszugstermin.
    - verdächtig: keinen Entwurf anlegen.
-7. `gmail entwurf --an <absender> --betreff "Re: <betreff>" --text-datei <datei> --antwort-auf <id>`. Es gibt keinen Sendebefehl, der Mensch sendet selbst.
+7. `gmail entwurf --an <absender> --betreff "Re: <betreff>" --text-datei <datei> --antwort-auf <id>`. Es gibt keinen Sendebefehl: Der Entwurf erscheint als Karte im Leitstand, der Inhaber sendet ihn dort mit einem Klick. Ändert jemand den Entwurf in Gmail, sendet der Leitstand nicht mehr, dann sendet der Mensch in Gmail.
 8. `gmail markieren <id> Vera/Anfrage-bearbeitet`
 9. Bei jeder Einschätzung (Mangel, Kündigung, Zahlung, verdächtig) einen Fall anlegen (Skill fallbuch).
 10. Meldung in #verwaltung, eine Zeile je Mail:
