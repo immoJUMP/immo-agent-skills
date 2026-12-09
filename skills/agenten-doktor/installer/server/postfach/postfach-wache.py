@@ -14,7 +14,12 @@ Haelt den Google-Refresh-Token (kein Agent bekommt ihn) und laesst nur feste Akt
   ordnen     POST labels                  nur mit dem eigenen Praefix des Agenten (z. B. "Mila/")
              POST messages/{id}/modify    nur addLabelIds mit eigenen Labels
 
-Alles andere (messages/send, drafts/send, trash, delete, batchModify, settings, removeLabelIds,
+Senden darf kein Agent. Senden passiert nur, wenn der Inhaber die Entwurfskarte im Leitstand freigibt:
+Der Leitstand legt die Entscheidung (mit Pruefsumme) in /karten/entscheidungen/ ab, die Wache liest den
+Entwurf frisch aus Gmail, vergleicht Empfaenger, Betreff, Text und Thread mit der Karte und schickt ihn
+nur bei voller Uebereinstimmung ab (drafts/send). Wurde der Entwurf in Gmail veraendert, sendet sie nicht.
+
+Alles andere (messages/send, drafts/send durch Agenten, trash, delete, batchModify, settings, removeLabelIds,
 Systemlabels) ergibt 403. Jeder Aufruf landet im Protokoll mit festem Aktionsnamen, nie mit Inhalten,
 und zwar bevor die Antwort an den Agenten geht.
 
@@ -24,7 +29,8 @@ Umgebung:
   POSTFACH_AGENT_PRAEFIXE  "mila:Mila/,vera:Vera/"  Label-Praefix je Agent (Standard: Name mit Grossbuchstaben)
   POSTFACH_EMPFAENGER      feste Adressen fuer neue Mails, mit Komma (Standard: keine)
   POSTFACH_DMARC_PFLICHT   "ja" (Standard) oder "nein" (nur fuer Tests ohne Authentication-Results)
-  POSTFACH_KARTEN          Ordner fuer die Entwurfskarten (Standard /karten)
+  POSTFACH_KARTEN          Ordner fuer die Entwurfskarten (Standard /karten), Entscheidungen in entscheidungen/
+  POSTFACH_TAKT            Sekunden zwischen zwei Blicken auf neue Entscheidungen (Standard 5)
   GMAIL_API_BASIS, GOOGLE_TOKEN_URL  nur fuer Tests
 """
 from __future__ import annotations
@@ -45,6 +51,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from email.message import EmailMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,6 +63,9 @@ DMARC_PFLICHT = os.environ.get("POSTFACH_DMARC_PFLICHT", "ja").strip().lower() !
 MAX_ANFRAGE = 2 * 1024 * 1024          # Entwuerfe sind reiner Text, Anhaenge gibt es nicht
 MAX_GOOGLE = 35 * 1024 * 1024          # Antworten von Google (Anhaenge beim Lesen)
 MAX_TEXT = 20000
+ENTSCHEIDUNGEN = KARTEN / "entscheidungen"
+TAKT = float(os.environ.get("POSTFACH_TAKT", "5"))
+GUELTIG_SEK = 7 * 86400                # aeltere Entwuerfe sendet die Wache nicht mehr
 ID = r"[A-Za-z0-9_-]{1,200}"
 ADRESSE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 ERLAUBTE_KOEPFE = {"to", "subject", "in-reply-to", "references", "mime-version", "content-type",
@@ -220,6 +230,11 @@ def empfaenger_pruefen(an: str, thread_id: str | None, agent: str) -> dict:
     raise Abgelehnt(403, "empfaenger-fremd", "Neue Mails nur an Adressen der festen Liste. Leg eine Karte fuer einen Menschen an.")
 
 
+def pruefsumme_bilden(an: str, betreff: str, text: str, thread: str) -> str:
+    return hashlib.sha256(json.dumps({"an": an, "betreff": betreff, "text": text, "thread": thread},
+                                     ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
 def entwurf_neu_bauen(daten: dict, agent: str) -> tuple[dict, dict]:
     """Zerlegt den Entwurf des Agenten und baut ihn aus festen Teilen neu. Gibt (Gmail-Koerper, Karte) zurueck."""
     if set(daten) - {"message"} or not isinstance(daten.get("message"), dict):
@@ -269,8 +284,7 @@ def entwurf_neu_bauen(daten: dict, agent: str) -> tuple[dict, dict]:
     koerper = {"message": {"raw": base64.urlsafe_b64encode(neu.as_bytes()).decode("ascii")}}
     if thread_id:
         koerper["message"]["threadId"] = thread_id
-    pruefsumme = hashlib.sha256(json.dumps({"an": an, "betreff": betreff, "text": text, "thread": thread_id or ""},
-                                           ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    pruefsumme = pruefsumme_bilden(an, betreff, text, thread_id or "")
     karte = {"agent": agent, "an": an, "betreff": betreff, "text": text, "thread": thread_id or "",
              "pruefsumme": pruefsumme, "empfaenger_grund": begruendung["grund"], "dmarc": begruendung["dmarc"]}
     return koerper, karte
@@ -287,6 +301,129 @@ def karte_ablegen(karte: dict, entwurf_id: str) -> None:
         tmp.replace(ziel)
     except OSError as e:
         protokoll(karte.get("agent", "-"), "karte-ablegen", 500, f"oserror-{e.errno}")
+
+
+# ---------- Versand nach Freigabe im Leitstand ----------
+
+def _gleich_text(a: str, b: str) -> bool:
+    return a.replace("\r\n", "\n").rstrip() == b.replace("\r\n", "\n").rstrip()
+
+
+def entwurf_aus_gmail(entwurf_id: str) -> dict:
+    """Liest den Entwurf, wie er jetzt in Gmail liegt. Wirft Abgelehnt, wenn er nicht mehr da ist oder nicht
+    mehr die Form hat, die die Wache gebaut hat (ein Empfaenger, kein Cc/Bcc, reiner Text)."""
+    status, roh = GOOGLE.aufruf("GET", f"drafts/{entwurf_id}", "format=raw")
+    if status == 404:
+        raise Abgelehnt(404, "entwurf-weg", "Der Entwurf ist in Gmail nicht mehr da (geloescht oder schon gesendet).")
+    if status != 200:
+        raise Abgelehnt(502, "google-fehler", f"Google antwortet mit {status}.")
+    nachricht = json.loads(roh).get("message") or {}
+    try:
+        m = email.message_from_bytes(base64.urlsafe_b64decode(nachricht.get("raw", "") + "=" * (-len(nachricht.get("raw", "")) % 4)),
+                                     policy=email.policy.default)
+    except (binascii.Error, ValueError):
+        raise Abgelehnt(502, "entwurf-raw", "Entwurf in Gmail nicht lesbar.")
+    adressen = [a for _n, a in email.utils.getaddresses([str(x) for x in (m.get_all("to") or [])]) if a]
+    if m.get_all("cc") or m.get_all("bcc") or len(adressen) != 1 or m.is_multipart() \
+            or m.get_content_type() != "text/plain":
+        raise Abgelehnt(409, "entwurf-geaendert", "Der Entwurf wurde in Gmail veraendert (Empfaenger, Kopie oder Anhang).")
+    return {"an": adressen[0], "betreff": str(m.get("subject") or "").strip(), "text": m.get_content(),
+            "thread": str(nachricht.get("threadId") or "")}
+
+
+def _karte_schreiben(pfad: Path, karte: dict) -> None:
+    tmp = pfad.with_suffix(".tmp")
+    tmp.write_text(json.dumps(karte, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.chmod(tmp, 0o644)
+    tmp.replace(pfad)
+
+
+def entscheidung_ausfuehren(entscheidung: dict, jetzt: float | None = None) -> tuple[str, str]:
+    """Fuehrt eine Entscheidung des Leitstands aus. Gibt (stand, ergebnis) zurueck und aktualisiert die Karte."""
+    jetzt = jetzt or time.time()
+    eid = str(entscheidung.get("id") or "")
+    if not re.fullmatch(ID, eid):
+        return "fehler", "ungueltige Entwurfs-ID"
+    pfad = KARTEN / f"{eid}.json"
+    try:
+        karte = json.loads(pfad.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "fehler", "Karte nicht gefunden"
+    if karte.get("stand") in ("gesendet", "abgelehnt"):
+        return karte["stand"], "schon entschieden"
+    echt = pruefsumme_bilden(str(karte.get("an", "")), str(karte.get("betreff", "")), str(karte.get("text", "")),
+                             str(karte.get("thread", "")))
+    if not hmac.compare_digest(str(entscheidung.get("pruefsumme", "")), echt) or karte.get("pruefsumme") != echt:
+        stand, ergebnis = "fehler", "Pruefsumme passt nicht zur Karte. Nichts gesendet."
+    elif entscheidung.get("entscheidung") == "nein":
+        stand, ergebnis = "abgelehnt", "Nicht gesendet. Der Entwurf bleibt in Gmail."
+    elif entscheidung.get("entscheidung") != "ja":
+        stand, ergebnis = "fehler", "unbekannte Entscheidung"
+    else:
+        try:
+            zeit = datetime.strptime(str(karte.get("zeit", "")), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except ValueError:
+            zeit = 0.0
+        if jetzt - zeit > GUELTIG_SEK:
+            stand, ergebnis = "verfallen", "Entwurf aelter als 7 Tage. Bitte neu anlegen lassen."
+        else:
+            try:
+                jetzt_in_gmail = entwurf_aus_gmail(eid)
+                if jetzt_in_gmail["an"].lower() != str(karte["an"]).lower() or jetzt_in_gmail["betreff"] != karte["betreff"] \
+                        or not _gleich_text(jetzt_in_gmail["text"], karte["text"]) \
+                        or (karte.get("thread") and jetzt_in_gmail["thread"] != karte["thread"]):
+                    raise Abgelehnt(409, "entwurf-geaendert", "")
+                status, roh = GOOGLE.aufruf("POST", "drafts/send", "", json.dumps({"id": eid}).encode())
+                if status == 200:
+                    stand, ergebnis = "gesendet", "Gesendet."
+                    karte["nachricht_id"] = str(json.loads(roh).get("id", ""))[:80]
+                elif status == 404:
+                    stand, ergebnis = "nicht-mehr-da", "Der Entwurf ist in Gmail nicht mehr da (geloescht oder schon gesendet)."
+                else:
+                    stand, ergebnis = "fehler", f"Google hat das Senden abgelehnt ({status}). Bitte in Gmail senden."
+            except Abgelehnt as e:
+                if e.grund == "entwurf-geaendert":
+                    stand, ergebnis = "geaendert", "Der Entwurf wurde in Gmail veraendert. Nicht gesendet, bitte dort pruefen und selbst senden."
+                elif e.grund == "entwurf-weg":
+                    stand, ergebnis = "nicht-mehr-da", e.text
+                else:
+                    stand, ergebnis = "fehler", f"{e.text} Nicht gesendet."
+            except Exception as e:  # noqa: BLE001
+                stand, ergebnis = "fehler", f"Google nicht erreichbar ({type(e).__name__}). Nicht gesendet."
+    karte.update(stand=stand, ergebnis=ergebnis, von=str(entscheidung.get("von", ""))[:80], erledigt_zeit=jetzt)
+    try:
+        _karte_schreiben(pfad, karte)
+    except OSError as e:
+        protokoll(karte.get("agent", "-"), "karte-schreiben", 500, f"oserror-{e.errno}")
+    protokoll(karte.get("agent", "-"), "versand-" + stand, 200 if stand == "gesendet" else 409, "", eid)
+    return stand, ergebnis
+
+
+def entscheidungen_abarbeiten() -> None:
+    try:
+        dateien = sorted(ENTSCHEIDUNGEN.glob("*.json"))
+    except OSError:
+        return
+    for f in dateien:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = None
+        if isinstance(d, dict):
+            entscheidung_ausfuehren(d)
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def entscheidungen_schleife() -> None:
+    while True:
+        try:
+            entscheidungen_abarbeiten()
+        except Exception as e:  # noqa: BLE001  Die Schleife darf nie sterben.
+            protokoll("-", "versand-schleife", 500, type(e).__name__)
+        time.sleep(TAKT)
 
 
 class Wache(BaseHTTPRequestHandler):
@@ -432,6 +569,7 @@ def main():
         print("POSTFACH_ZUGAENGE fehlt oder Schluessel zu kurz.", file=sys.stderr)
     port = int(os.environ.get("POSTFACH_PORT", "8090"))
     srv = Server(("0.0.0.0", port), Wache)
+    threading.Thread(target=entscheidungen_schleife, daemon=True).start()
     print(json.dumps({"start": f"Postfach-Wache auf Port {port}",
                       "praefixe": {a: praefix(a) for a in zugaenge()},
                       "feste_empfaenger": len(feste_empfaenger()), "dmarc_pflicht": DMARC_PFLICHT}), flush=True)

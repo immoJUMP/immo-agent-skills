@@ -105,11 +105,36 @@ function blase(art, e) {
   d.append(s, document.createTextNode(e.text)); return d;
 }
 
-// Entwurfskarte: zeigt, was die Postfach-Wache als Entwurf in Gmail abgelegt hat. Senden macht ein Mensch in Gmail.
+// Entwurfskarte: zeigt, was die Postfach-Wache als Entwurf in Gmail abgelegt hat. Der Inhaber kann hier senden
+// oder verwerfen; senden macht die Postfach-Wache, und nur wenn der Entwurf in Gmail noch genau so aussieht.
+const ENTWURF_STAND = { wartet: "ENTWURF", gesendet: "GESENDET", abgelehnt: "VERWORFEN", geaendert: "IN GMAIL GEÄNDERT",
+  "nicht-mehr-da": "NICHT MEHR DA", verfallen: "VERFALLEN", fehler: "FEHLER" };
+
+async function entwurfEntscheiden(e, entscheidung, knoepfe) {
+  if (entscheidung === "ja" && !confirm(`Diese Mail jetzt an ${e.an} senden?\n\n${e.betreff}`)) return;
+  knoepfe.forEach(b => (b.disabled = true));
+  try {
+    const r = await fetch("/api/entwurf", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
+      body: JSON.stringify({ id: e.id, pruefsumme: e.pruefsumme, entscheidung }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
+    melden(entscheidung === "ja" ? `Wird gesendet an ${e.an}.` : "Verworfen. Der Entwurf bleibt in Gmail.");
+    setTimeout(() => laden(true), 8000);
+  } catch (err) {
+    melden(`Nicht gespeichert: ${err.message}`, true);
+    knoepfe.forEach(b => (b.disabled = false));
+  }
+}
+
 function entwurfBauen(e) {
-  const el = document.createElement("article"); el.className = "karte entwurf";
+  const wartet = e.stand === "wartet" && !e.entschieden;
+  const el = document.createElement("article"); el.className = "karte entwurf" + (wartet ? "" : " beantwortet");
   const kopf = document.createElement("div"); kopf.className = "kopf";
-  const marke = document.createElement("span"); marke.className = "marke"; marke.textContent = "ENTWURF";
+  const marke = document.createElement("span"); marke.className = "marke";
+  marke.textContent = e.entschieden && e.stand === "wartet" ? "WIRD GESENDET" : (ENTWURF_STAND[e.stand] || e.stand.toUpperCase());
   const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${e.emoji} ${e.agent_name}`;
   const al = document.createElement("span"); al.className = "alter"; al.textContent = alter(e.zeit);
   kopf.append(marke, ag, al);
@@ -117,11 +142,24 @@ function entwurfBauen(e) {
   const an = document.createElement("p"); an.className = "vorgang";
   an.textContent = `An ${e.an} · ` + (e.grund === "antwort-an-absender" ? `Antwort an den Absender (DMARC ${e.dmarc})` : "Adresse von der festen Liste");
   const text = document.createElement("pre"); text.className = "entwurftext"; text.textContent = e.text;
+  el.append(kopf, t, an, text);
+  if (e.ergebnis) { const p = document.createElement("p"); p.className = "lage"; p.textContent = e.ergebnis; el.append(p); }
+  if (wartet && lage.darf_freigeben) {
+    const knoepfe = [];
+    if (e.vollstaendig) {
+      const ja = document.createElement("button"); ja.className = "knopf"; ja.textContent = "Senden";
+      ja.onclick = () => entwurfEntscheiden(e, "ja", knoepfe); knoepfe.push(ja);
+    }
+    const nein = document.createElement("button"); nein.className = "knopf"; nein.textContent = "Verwerfen";
+    nein.onclick = () => entwurfEntscheiden(e, "nein", knoepfe); knoepfe.push(nein);
+    const opt = document.createElement("div"); opt.className = "optionen"; opt.append(...knoepfe); el.append(opt);
+    if (!e.vollstaendig) { const h = document.createElement("p"); h.className = "lage"; h.textContent = "Text ist gekürzt. Bitte in Gmail prüfen und senden."; el.append(h); }
+  }
   const fuss = document.createElement("div"); fuss.className = "fuss";
   const a = document.createElement("a"); a.href = "https://mail.google.com/mail/#drafts"; a.target = "_blank"; a.rel = "noopener";
-  a.textContent = "In Gmail prüfen und senden";
+  a.textContent = wartet ? "In Gmail ändern" : "In Gmail ansehen";
   fuss.append(a, document.createTextNode(` · Prüfsumme ${e.pruefsumme.slice(0, 12)}`));
-  el.append(kopf, t, an, text, fuss);
+  el.append(fuss);
   return el;
 }
 
@@ -179,7 +217,7 @@ function zeichnen() {
   const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : filter === "nahaus" ? nahaus : entwuerfe;
   const ziel = $("#karten"); ziel.textContent = "";
   liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : filter === "nahaus" ? nahausBauen(k) : karteBauen(k)));
-  $("#anzahl-entwuerfe").textContent = entwuerfe.length;
+  $("#anzahl-entwuerfe").textContent = entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
   $("#anzahl-nahaus").textContent = nahaus.filter(f => f.stand === "wartet").length;
   const h = $("#hinweis");
   const zeilen = [];
@@ -191,7 +229,8 @@ function zeichnen() {
   if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
   h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;
   $("#anzahl-offen").textContent = lage.offen.length;
-  const n = lage.offen.length + nahaus.filter(f => f.stand === "wartet").length;
+  const n = lage.offen.length + nahaus.filter(f => f.stand === "wartet").length
+    + entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
   const p = $("#tab-zahl"); p.textContent = n; p.hidden = !n;
   document.title = n ? `(${n}) Leitstand` : "Leitstand";
 
