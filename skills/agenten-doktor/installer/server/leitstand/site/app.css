@@ -63,3 +63,9 @@ main{max-width:720px;margin:0 auto;padding:12px 12px 24px}
 @media (min-width:760px){main{padding-top:20px}.optionen{flex-direction:row;flex-wrap:wrap}.optionen .knopf{flex:1 1 30%}}
 .karte.entwurf .marke{background:var(--mint,#9fe3d0);color:var(--navy,#0b2545)}
 .entwurftext{white-space:pre-wrap;font:inherit;font-size:.92em;background:rgba(0,0,0,.04);padding:.6em .7em;border-radius:8px;margin:.5em 0;max-height:18em;overflow:auto}
+.karte.rueckfrage{border-left-color:var(--petrol)}
+.rueckfrage .marke{background:var(--mint-hell);color:var(--petrol)}
+.karte.antwort{border-left-color:var(--mint)}
+.antwort .marke{background:var(--petrol);color:#fff}
+.eigene{flex-wrap:wrap}.eigene input{flex:1 1 100%}.eigene .knopf{flex:1}
+@media (min-width:760px){.eigene{flex-wrap:nowrap}.eigene input{flex:1 1 auto}.eigene .knopf{flex:0 0 auto}}

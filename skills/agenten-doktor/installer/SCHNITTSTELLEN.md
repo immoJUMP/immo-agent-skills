@@ -115,6 +115,15 @@ SHA-256-Pruefsumme), der Leitstand zeigt sie unter „Entwürfe“. Antwort an d
 Jeder Aufruf wird protokolliert (Agent, Aktion, Status, Grund), nie Inhalte.
 OAuth-Scope: `gmail.modify` (deckt Lesen, Entwuerfe, Labels; was davon erlaubt ist, entscheidet die Wache).
 
+### Leitstand: Entscheidungskarten und Rueckfragen
+Karten im Format aus `agenten/gemeinsam.md` (`🟡 ENTSCHEIDUNG [V-…]`, Lage, Vorschlag, Optionen). Der Inhaber
+antwortet im Thread der Karte (`POST /api/antwort` mit karte, text, art). `art: entscheidung` (Standard) schliesst
+die Karte. `art: rueckfrage` schreibt `@<agent> Rückfrage: <text>` und den Satz „Bitte hier im Thread beantworten und
+noch nichts ausführen. Ich entscheide danach.“; die Karte bleibt offen (RÜCKFRAGE GESTELLT, nach Antwort des Agenten
+ANTWORT DA), bis eine Entscheidung folgt. Auch eine Nachricht direkt im Chat, die mit „Rückfrage“/„Frage“ beginnt oder
+mit „?“ endet, haelt die Karte offen (im Zweifel offen). Schreibt der Agent in seiner Antwort neue Zeilen
+`Vorschlag:`/`Optionen:`, ersetzen sie die der Karte. Der Leitstand zeigt die letzten 12 Nachrichten des Threads.
+
 ### Nahaus-Wache (Dienst `nahaus`, Port 8091, Netze `agenten` und `ausgang`)
 Haelt die Nahaus-Anmeldung (`NAHAUS_CLIENT_ID`, `NAHAUS_REFRESH_TOKEN` des API-Benutzers, aus
 `nahaus-anmeldung.py`), **kein Agent bekommt sie**. Fuer die Agenten ist sie ein MCP-Server

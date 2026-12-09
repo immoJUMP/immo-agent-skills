@@ -1,0 +1,141 @@
+"""Leitstand: Rueckfragen halten eine Karte offen, erst eine Entscheidung schliesst sie.
+
+Lauf: python3 -m unittest discover -s tests/agenten-doktor
+"""
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+API = REPO / "skills/agenten-doktor/installer/server/leitstand/api.py"
+BOT, MENSCH = {"_id": "bot-vera", "username": "vera", "name": "Vera"}, {"_id": "u-inhaber", "username": "inhaber", "name": "Inhaber"}
+KARTE = ("🟡 ENTSCHEIDUNG [V-H1-Heizung] Heizung Haus 1 reparieren\n"
+         "Lage: Heizung faellt aus, Angebot liegt vor.\nVorschlag: Firma A beauftragen\nOptionen: 1) Firma A 2) Firma B")
+
+
+def nachricht(wer, text, minute):
+    return {"u": wer, "msg": text, "ts": f"2026-12-09T10:{minute:02d}:00.000Z"}
+
+
+class LeitstandRueckfrageTest(unittest.TestCase):
+    def setUp(self):
+        self.daten = Path(tempfile.mkdtemp())
+        os.environ.update(LEITSTAND_DATEN=str(self.daten), INHABER_BENUTZER="inhaber",
+                          LEITSTAND_RC_USER_ID="leitstand", LEITSTAND_RC_TOKEN="x")
+        spec = importlib.util.spec_from_file_location("leitstand_api_r", API)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        (self.daten / "konfig.json").write_text(json.dumps(
+            {"bots": {"vera": {"name": "Vera", "rid": "r1", "user_id": "bot-vera"}}}))
+        self.thread, self.gepostet = [], []
+        self.api.rc = self.rc
+
+    def rc(self, methode, pfad, daten=None):
+        if pfad.startswith("groups.history"):
+            karte = {"_id": "k1", "u": BOT, "msg": KARTE, "ts": "2026-12-09T09:00:00.000Z",
+                     "tcount": len(self.thread), "replies": ["u-inhaber"] if self.thread else []}
+            return {"messages": [karte]}
+        if pfad.startswith("chat.getThreadMessages"):
+            return {"messages": list(reversed(self.thread))}  # neueste zuerst, wie angefragt
+        if pfad == "chat.postMessage":
+            self.gepostet.append(daten)
+            return {"success": True}
+        raise AssertionError(pfad)
+
+    def karte(self):
+        lage = self.api.lage_bauen()
+        alle = lage["offen"] + lage["erledigt"]
+        self.assertEqual(len(alle), 1)
+        return alle[0], lage
+
+    def test_erkennung(self):
+        ja = ["@vera Rückfrage: Was kostet Firma B?", "Rueckfrage zum Angebot", "Frage: gibt es ein drittes Angebot",
+              "Wie alt ist die Heizung?", "@vera wann kann Firma A?  "]
+        nein = ["Entscheidung: Option 1, Firma A.", "Abgelehnt. Bitte nichts weiter unternehmen.", "Mach Firma A."]
+        for t in ja:
+            self.assertTrue(self.api.ist_rueckfrage(t), t)
+        for t in nein:
+            self.assertFalse(self.api.ist_rueckfrage(t), t)
+
+    def test_ohne_antwort_offen(self):
+        k, lage = self.karte()
+        self.assertEqual(k["status"], "offen")
+        self.assertIn(k, lage["offen"])
+
+    def test_entscheidung_schliesst(self):
+        self.thread = [nachricht(MENSCH, "@vera Entscheidung: Option 1, Firma A.", 1)]
+        k, lage = self.karte()
+        self.assertEqual(k["status"], "beantwortet")
+        self.assertIn(k, lage["erledigt"])
+
+    def test_rueckfrage_bleibt_offen_bis_entscheidung(self):
+        self.thread = [nachricht(MENSCH, f"@vera Rückfrage: Was kostet Firma B?\n{self.api.RUECKFRAGE_HINWEIS}", 1)]
+        k, lage = self.karte()
+        self.assertEqual(k["status"], "rueckfrage")
+        self.assertIn(k, lage["offen"])
+        self.assertEqual(k["verlauf"][0]["text"], "Rückfrage: Was kostet Firma B?")  # ohne @ und Hinweis
+
+        self.thread.append(nachricht(BOT, "Firma B: 2.400 € brutto.\nVorschlag: Firma B beauftragen\nOptionen: 1) Firma B 2) Firma A", 2))
+        k, _ = self.karte()
+        self.assertEqual(k["status"], "antwort")
+        self.assertEqual(k["vorschlag"], "Firma B beauftragen")
+        self.assertTrue(k["vorschlag_neu"])
+        self.assertEqual(k["optionen"][0]["text"], "Firma B")
+        self.assertEqual([e["art"] for e in k["verlauf"]], ["mensch", "agent"])
+
+        self.thread.append(nachricht(MENSCH, "@vera Entscheidung: Vorschlag angenommen (Firma B beauftragen).", 3))
+        k, _ = self.karte()
+        self.assertEqual(k["status"], "beantwortet")
+
+    def test_frage_im_chat_mit_fragezeichen(self):
+        self.thread = [nachricht(MENSCH, "Ist das die guenstigste Firma?", 1)]
+        k, _ = self.karte()
+        self.assertEqual(k["status"], "rueckfrage")
+
+    # Senden ueber die HTTP-Schnittstelle
+    def post(self, daten, benutzer="inhaber"):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), self.api.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/antwort",
+                                         data=json.dumps(daten).encode(), method="POST", headers={
+                                             "Content-Type": "application/json", "X-Leitstand": "1",
+                                             "X-Leitstand-Benutzer": benutzer})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_rueckfrage_senden(self):
+        self.assertEqual(self.post({"karte": "k1", "text": "Was kostet Firma B?", "art": "rueckfrage"}), 200)
+        text = self.gepostet[-1]["text"]
+        self.assertTrue(text.startswith("@vera Rückfrage: Was kostet Firma B?"))
+        self.assertIn(self.api.RUECKFRAGE_HINWEIS, text)
+        self.assertEqual(self.gepostet[-1]["tmid"], "k1")
+        self.assertEqual(self.post({"karte": "k1", "text": "Rückfrage: doppelt?", "art": "rueckfrage"}), 200)
+        self.assertNotIn("Rückfrage: Rückfrage", self.gepostet[-1]["text"])
+        protokoll = (self.daten / "entscheidungen.jsonl").read_text()
+        self.assertIn('"art": "rueckfrage"', protokoll)
+
+    def test_entscheidung_senden_unveraendert(self):
+        self.assertEqual(self.post({"karte": "k1", "text": "Entscheidung: Option 1, Firma A."}), 200)
+        self.assertEqual(self.gepostet[-1]["text"], "@vera Entscheidung: Option 1, Firma A.")
+
+    def test_falsche_art_und_fremde(self):
+        self.assertEqual(self.post({"karte": "k1", "text": "x", "art": "loeschen"}), 400)
+        self.assertEqual(self.post({"karte": "k1", "text": "x", "art": "rueckfrage"}, benutzer="team"), 403)
+        self.assertEqual(self.gepostet, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
