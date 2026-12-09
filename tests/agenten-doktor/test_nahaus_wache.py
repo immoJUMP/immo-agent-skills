@@ -483,5 +483,38 @@ class NahausWacheTest(unittest.TestCase):
                       [{k: z[k] for k in ("agent", "aktion", "werkzeug", "status")} for z in zeilen])
 
 
+class PfadhinweisTest(unittest.TestCase):
+    """Werkzeuge mit {platzhalter} bekommen ein Aufrufbeispiel mit pathParams (Vergleichstest 09.12.2026)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("nahaus_wache", WACHE)
+        cls.w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.w)
+
+    def test_hinweis_nur_mit_platzhalter_und_pathparams(self):
+        schema = {"type": "object", "properties": {"pathParams": {"type": "object"}, "query": {"type": "object"}}}
+        mit = {"name": "nahaus_get_api_v2_properties_by_propertyid_units", "inputSchema": schema,
+               "description": "GET /api-v2/properties/{propertyID}/units. Path params: propertyID."}
+        ohne_platzhalter = {"name": "nahaus_get_api_v2_properties", "inputSchema": schema,
+                            "description": "GET /api-v2/properties. Path params: none."}
+        ohne_schema = {"name": "x_get", "inputSchema": {"type": "object"}, "description": "GET /a/{id}"}
+        neu = self.w.mit_pfadhinweis(mit)
+        self.assertIn('{"pathParams": {"propertyID": "..."}}', neu["description"])
+        self.assertEqual(neu["description"].count("propertyID\": "), 1)
+        self.assertNotIn("pathParams", mit["description"])  # Original bleibt unveraendert
+        self.assertIs(self.w.mit_pfadhinweis(ohne_platzhalter), ohne_platzhalter)
+        self.assertIs(self.w.mit_pfadhinweis(ohne_schema), ohne_schema)
+
+    def test_mehrere_platzhalter_und_sicht_des_agenten(self):
+        schema = {"type": "object", "properties": {"pathParams": {"type": "object"}}}
+        t = {"name": "nahaus_get_api_v2_scrumboards_by_boardid_cards_by_cardid_x", "inputSchema": schema,
+             "description": "GET /api-v2/scrumboards/{boardID}/cards/{cardID}/comments"}
+        sicht = self.w.fuer_agent([t], "vera")
+        self.assertEqual(len(sicht), 1)
+        self.assertIn('{"pathParams": {"boardID": "...", "cardID": "..."}}', sicht[0]["description"])
+
+
 if __name__ == "__main__":
     unittest.main()
