@@ -2,6 +2,23 @@
 
 Alle wesentlichen Aenderungen an diesem Projekt.
 
+## [1.16.0](https://github.com/immoJUMP/immo-agent-skills/compare/v1.15.0...v1.16.0) (2026-12-09)
+
+
+### Hinzugefuegt
+
+* **agenten-doktor:** Agenten ohne Internet, Linkvorschau aus, Web-Werkzeuge gesperrt ([43880c6](https://github.com/immoJUMP/immo-agent-skills/commit/43880c6069753982f3971e576c6baf0512d9add1))
+* **agenten-doktor:** eigene Telegram-Meldegruppe für Störungsmeldungen ([d4e675d](https://github.com/immoJUMP/immo-agent-skills/commit/d4e675d427808ca4634112c3b70f57c5c04020ed))
+* **agenten-doktor:** Leitstand fürs Handy und weitere Team-Menschen ([c7cc7a6](https://github.com/immoJUMP/immo-agent-skills/commit/c7cc7a63004aac841e599e492d59f617b44003d9))
+
+
+### Behoben
+
+* **agenten-doktor:** Build unter Compose 5.x und ohne MietJUMP-Quelle ([b219663](https://github.com/immoJUMP/immo-agent-skills/commit/b219663836f991148a373a742cc1b66f7a953071))
+* **agenten-doktor:** Check stürzt ohne installiertes Tailscale nicht ab ([738034a](https://github.com/immoJUMP/immo-agent-skills/commit/738034aaa1090f57cb03b05d67160f8b50c7b78b))
+* **agenten-doktor:** MietJUMP als Compose-Profil, nur mit vorhandener Quelle ([dba52b3](https://github.com/immoJUMP/immo-agent-skills/commit/dba52b3e9960b7c31ba794957d83eeb33e69048d))
+* **agenten-doktor:** zweiter Installationslauf scheitert nicht am leeren Commit ([9853556](https://github.com/immoJUMP/immo-agent-skills/commit/98535566b86854b2b6947f832df8f98516fa93e2))
+
 ## [1.15.0](https://github.com/immoJUMP/immo-agent-skills/compare/v1.14.0...v1.15.0) (2026-11-14)
 
 
