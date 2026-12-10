@@ -47,6 +47,9 @@ ERWAEHNUNG_RE = re.compile(r"^(?:\s*@[\w.-]+[,:]?)+\s*")
 RUECKFRAGE_HINWEIS = "(Bitte hier im Thread beantworten und noch nichts ausführen. Ich entscheide danach.)"
 OFFEN = ("offen", "rueckfrage", "antwort")
 OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
+FELD_RE = re.compile(r"(?i)^(?:(?:neue[rs]?|aktualisierte[rs]?|geänderte[rs]?|überarbeitete[rs]?)\s+)?"
+                     r"(lage|vorschlag|optionen)\s*:\s*(.*)$")
+LISTE_RE = re.compile(r"^(?:[-•]\s*)?(\d)[.)]\s+(.+)$")
 DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
 
@@ -106,18 +109,42 @@ def karte_lesen(text: str) -> dict | None:
     return k
 
 
+def optionen_lesen(wert: str) -> list:
+    return [{"nr": n, "text": t.strip().rstrip(".;,").strip()} for n, t in OPTION_RE.findall(wert)]
+
+
 def felder_lesen(zeilen: list) -> dict:
-    """Zeilen "Lage:", "Vorschlag:", "Optionen:" einer Karte oder eines Nachtrags im Thread."""
+    """Zeilen "Lage:", "Vorschlag:", "Optionen:" einer Karte oder eines Nachtrags im Thread.
+
+    Agenten weichen vom Format ab ("Neue Optionen:", Optionen in den Folgezeilen, "1." statt "1)",
+    Spiegelstriche, Fettdruck). Nummerierte Zeilen direkt unter "Optionen:" zaehlen deshalb mit,
+    bis die erste andere Zeile kommt. Nummern im Fliesstext ohne Kopfzeile sind keine Optionen.
+    """
     k: dict = {}
+    sammeln = False
     for z in zeilen:
-        z2 = z.strip().lstrip("*_ ").replace("**", "")
-        for feld in ("Lage", "Vorschlag", "Optionen"):
-            if z2.lower().startswith(feld.lower() + ":"):
-                wert = z2.split(":", 1)[1].strip()
-                if feld == "Optionen":
-                    k["optionen"] = [{"nr": n, "text": t.strip()} for n, t in OPTION_RE.findall(wert)][:5]
-                else:
-                    k[feld.lower()] = wert[:600]
+        z2 = z.strip().lstrip("*_ ").replace("**", "").strip()
+        m = FELD_RE.match(z2)
+        if m:
+            feld, wert = m.group(1).lower(), m.group(2).strip()
+            sammeln = feld == "optionen"
+            if sammeln:
+                k["optionen"] = optionen_lesen(wert)[:5]
+            else:
+                k[feld] = wert[:600]
+            continue
+        if not sammeln:
+            continue
+        if not z2:
+            sammeln = not k["optionen"]  # Leerzeile direkt unter der Kopfzeile ist erlaubt
+            continue
+        m = LISTE_RE.match(z2)
+        if not m:
+            sammeln = False
+            continue
+        k["optionen"] = (k["optionen"] + optionen_lesen(f"{m.group(1)}) {m.group(2)}"))[:5]
+    if "optionen" in k and not k["optionen"]:
+        del k["optionen"]
     return k
 
 

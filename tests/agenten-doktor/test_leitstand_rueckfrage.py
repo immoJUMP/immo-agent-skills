@@ -99,6 +99,35 @@ class LeitstandRueckfrageTest(unittest.TestCase):
         k, _ = self.karte()
         self.assertEqual(k["status"], "rueckfrage")
 
+    # Agenten halten sich nicht immer ans Format: neue Optionen trotzdem als Knoepfe
+    def test_neue_optionen_in_folgezeile(self):
+        """Echte Antwort aus der Probe am 10.12.2026: Kopfzeile allein, Optionen darunter, Satz danach."""
+        self.thread = [nachricht(MENSCH, f"@vera Rückfrage: Was ist das?\n{self.api.RUECKFRAGE_HINWEIS}", 1),
+                       nachricht(BOT, "Das ist eine Testkarte.\n\nNeue Optionen:\n"
+                                      "1) Test bestanden 2) Test nicht bestanden 3) Test wiederholen\n\n"
+                                      "Ich habe nichts ausgeführt und warte auf deine Entscheidung.", 2)]
+        k, _ = self.karte()
+        self.assertEqual(k["status"], "antwort")
+        self.assertTrue(k["vorschlag_neu"])
+        self.assertEqual([o["text"] for o in k["optionen"]], ["Test bestanden", "Test nicht bestanden", "Test wiederholen"])
+        self.assertEqual(k["vorschlag"], "Firma A beauftragen")  # alter Vorschlag bleibt, nur Optionen neu
+
+    def test_optionen_als_liste_und_fett(self):
+        felder = self.api.felder_lesen([
+            "**Neuer Vorschlag:** Firma B beauftragen", "**Optionen:**", "1. Firma B (2.400 €)", "- 2) Firma A.",
+            "* 3) Noch ein Angebot einholen", "", "Sag mir, was ich tun soll."])
+        self.assertEqual(felder["vorschlag"], "Firma B beauftragen")
+        self.assertEqual([(o["nr"], o["text"]) for o in felder["optionen"]],
+                         [("1", "Firma B (2.400 €)"), ("2", "Firma A"), ("3", "Noch ein Angebot einholen")])
+
+    def test_optionen_in_einer_zeile_unveraendert(self):
+        felder = self.api.felder_lesen(["Optionen: 1) Firma A für 2.400 € 2) Firma B"])
+        self.assertEqual([o["text"] for o in felder["optionen"]], ["Firma A für 2.400 €", "Firma B"])
+
+    def test_fliesstext_mit_nummern_ist_keine_option(self):
+        felder = self.api.felder_lesen(["Ich habe 2) Rechnungen geprüft.", "1) Das war alles."])
+        self.assertNotIn("optionen", felder)
+
     # Senden ueber die HTTP-Schnittstelle
     def post(self, daten, benutzer="inhaber"):
         srv = ThreadingHTTPServer(("127.0.0.1", 0), self.api.Handler)
