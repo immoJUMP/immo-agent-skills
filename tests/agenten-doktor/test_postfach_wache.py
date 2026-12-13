@@ -93,6 +93,8 @@ class FalschesGoogle(BaseHTTPRequestHandler):
                 {"id": "m5", "labelIds": ["INBOX"], "payload": {"headers": [
                     {"name": "From", "value": "Angeblicher Mieter <mieter@example.net>"},
                     {"name": "Authentication-Results", "value": SCHLECHT}]}}]})
+        if "/attachments/" in self.path:
+            return self._json(200, {"size": 3, "data": "JVBE"})
         if "/messages/m1" in self.path:
             return self._json(200, {"id": "m1", "threadId": "t1", "payload": {"headers": [
                 {"name": "From", "value": "Mieter <mieter@example.org>"}, {"name": "Subject", "value": "Heizung"},
@@ -162,6 +164,13 @@ class PostfachWacheTest(unittest.TestCase):
         self.assertEqual(self.anfrage("GET", "messages?q=is%3Aunread&maxResults=5")[0], 200)
         self.assertEqual(self.anfrage("GET", "messages/m1?format=metadata&metadataHeaders=From&metadataHeaders=Subject")[0], 200)
         self.assertEqual(self.anfrage("GET", "labels")[0], 200)
+
+    def test_anhang_mit_langer_id(self):
+        # echte Gmail-Anhang-IDs sind oft 400 bis 800 Zeichen lang (Postscan-PDFs, 13.12.2026)
+        self.assertEqual(self.anfrage("GET", "messages/m1/attachments/" + "A" * 700)[0], 200)
+        self.assertEqual(self.anfrage("GET", "messages/m1/attachments/" + "A" * 700, schluessel=LESER)[0], 200)
+        self.assertEqual(self.anfrage("GET", "messages/m1/attachments/" + "A" * 2001)[0], 403)
+        self.assertEqual(self.anfrage("GET", "messages/m1/attachments/ab..cd")[0], 403)
 
     def test_query_nur_erlaubte_parameter(self):
         self.assertEqual(self.anfrage("GET", "messages/m1?format=raw")[0], 403)

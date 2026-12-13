@@ -68,6 +68,7 @@ ENTSCHEIDUNGEN = KARTEN / "entscheidungen"
 TAKT = float(os.environ.get("POSTFACH_TAKT", "5"))
 GUELTIG_SEK = 7 * 86400                # aeltere Entwuerfe sendet die Wache nicht mehr
 ID = r"[A-Za-z0-9_-]{1,200}"
+ANHANG_ID = r"[A-Za-z0-9_-]{1,2000}"  # Gmail-Anhang-IDs sind oft 400 bis 800 Zeichen lang
 ADRESSE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 ERLAUBTE_KOEPFE = {"to", "subject", "in-reply-to", "references", "mime-version", "content-type",
                    "content-transfer-encoding"}
@@ -76,7 +77,7 @@ ERLAUBTE_KOEPFE = {"to", "subject", "in-reply-to", "references", "mime-version",
 ERLAUBT = [
     ("liste-lesen", "GET", re.compile(r"^messages$"), {"q", "maxResults", "pageToken", "labelIds"}),
     ("mail-lesen", "GET", re.compile(rf"^messages/{ID}$"), {"format", "metadataHeaders"}),
-    ("anhang-lesen", "GET", re.compile(rf"^messages/{ID}/attachments/{ID}$"), set()),
+    ("anhang-lesen", "GET", re.compile(rf"^messages/{ID}/attachments/{ANHANG_ID}$"), set()),
     ("labels-lesen", "GET", re.compile(r"^labels$"), set()),
     ("entwuerfe-lesen", "GET", re.compile(r"^drafts$"), {"maxResults", "pageToken"}),
     ("entwurf-lesen", "GET", re.compile(rf"^drafts/{ID}$"), {"format"}),
