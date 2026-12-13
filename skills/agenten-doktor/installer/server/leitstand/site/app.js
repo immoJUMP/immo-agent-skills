@@ -226,12 +226,29 @@ function nahausBauen(f) {
   return el;
 }
 
+function wiedervorlagenBauen(ziel, wv) {
+  if (!wv.length) return;
+  const h = document.createElement("h2"); h.className = "wv-kopf"; h.textContent = `Wiedervorlagen (${wv.length})`;
+  const l = document.createElement("div"); l.className = "liste";
+  wv.forEach(w => {
+    const z = document.createElement("div"); z.className = "zeile" + (w.status === "fehler" ? " wv-fehler" : "");
+    z.innerHTML = `<span class="e">⏰</span><div><b class="n"></b><span class="r"></span></div><div class="rechts"><div class="o"></div></div>`;
+    $(".n", z).textContent = w.titel;
+    $(".r", z).textContent = `${w.agent_name} · V-${w.vorgang}` + (w.status === "fehler" ? ` · nicht geplant: ${w.fehler}` : "");
+    $(".o", z).textContent = w.faellig ? new Date(w.faellig).toLocaleString("de-DE",
+      { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "ohne Datum";
+    l.append(z);
+  });
+  ziel.append(h, l);
+}
+
 function zeichnen() {
   if (!lage) return;
   const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [];
   const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : filter === "nahaus" ? nahaus : entwuerfe;
   const ziel = $("#karten"); ziel.textContent = "";
   liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : filter === "nahaus" ? nahausBauen(k) : karteBauen(k)));
+  if (filter === "offen") wiedervorlagenBauen(ziel, lage.wiedervorlagen || []);
   $("#anzahl-entwuerfe").textContent = entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
   $("#anzahl-nahaus").textContent = nahaus.filter(f => f.stand === "wartet").length;
   const h = $("#hinweis");

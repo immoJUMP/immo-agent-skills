@@ -251,8 +251,12 @@ def lage_bauen() -> dict:
         status = json.loads((DATEN / "status.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         status = {}
+    try:  # geschrieben vom Doktor (doktor wiedervorlagen, alle 5 Minuten)
+        wiedervorlagen = json.loads((DATEN / "wiedervorlagen.json").read_text(encoding="utf-8")).get("wiedervorlagen") or []
+    except (OSError, ValueError, AttributeError):
+        wiedervorlagen = []
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
-            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "team": team, "status": status, "fehler": fehler,
+            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
 
 

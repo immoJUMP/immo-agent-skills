@@ -132,6 +132,24 @@ Zustand in `daten/ausloeser/zustand.json`; Protokoll (Journal von `doktor-ausloe
 Stichworten. `doktor check` meldet den Ausloeser rot, wenn er 15 Minuten nicht gelaufen ist. Neue Zeitplaene nach
 einem Update: `doktor zeitplaene`.
 
+### Wiedervorlagen (Zeitplan `wiedervorlagen`, alle 5 Minuten, ohne KI)
+Fristen, die das Team selbst setzt („Rückruf bis Freitag zugesagt“, „Angebot abwarten“). Eine Wiedervorlage ist eine
+Nachricht oben im Raum eines Agenten (nicht im Thread), vom Agenten oder vom Eigentuemer:
+
+    ⏰ WIEDERVORLAGE [V-Vorgang] Titel
+    Fällig: 2026-12-18 08:00      (auch 18.12.2026, „Fr 18.12. 9 Uhr“; ohne Uhrzeit WIEDERVORLAGE_UHRZEIT, Standard 07:30)
+    Lage: …                       (freiwillig)
+    Vorschlag: …                  (freiwillig)
+
+Eine neue Wiedervorlage zum selben Vorgang ersetzt die noch nicht faellige alte, `Fällig: entfällt` hebt sie auf. Ist
+sie faellig, postet der Doktor die Karte `🟡 ENTSCHEIDUNG [V-Vorgang] Wiedervorlage: Titel` mit den Optionen Erledigt,
+Nachfassen, In einer Woche wieder vorlegen **im Namen des Agenten** in dessen Raum (mit dessen Rocket.Chat-Token, sonst
+zeigt der Leitstand sie nicht). Das klappt auch, wenn das Modell ausfaellt. Danach weckt er den Agenten einmal
+(einmaliger Hermes-Auftrag): Er prueft den heutigen Stand und ersetzt die Karte bei Bedarf durch eine aktualisierte mit
+demselben Vorgang, sonst `[SILENT]`. Geplante Wiedervorlagen (und solche ohne lesbares Datum) zeigt der Leitstand unter
+„Offen“, Quelle `daten/leitstand/wiedervorlagen.json`. Zustand in `daten/wiedervorlagen/zustand.json`.
+Schalter: `WIEDERVORLAGEN=aus`, `WIEDERVORLAGE_WECKEN=aus` (nur Karte, kein Weckruf).
+
 ### Leitstand: Entscheidungskarten und Rueckfragen
 Karten im Format aus `agenten/gemeinsam.md` (`🟡 ENTSCHEIDUNG [V-…]`, Lage, Vorschlag, Optionen). Der Inhaber
 antwortet im Thread der Karte (`POST /api/antwort` mit karte, text, art). `art: entscheidung` (Standard) schliesst

@@ -1961,6 +1961,7 @@ ZEITPLAENE = {
     "agenten-check": ("Sun *-*-* 19:00", "agenten-check", "woechentlicher Agenten-Check"),
     "testfragen": ("*:0/15", "testfragen --offen", "Testfragen nach freigegebenen Aenderungen"),
     "ausloeser": ("minutely", "ausloeser", "neue Mails: Notfall melden, zustaendigen Agenten wecken"),
+    "wiedervorlagen": ("*:0/5", "wiedervorlagen", "faellige Wiedervorlagen als Karte vorlegen"),
 }
 
 
@@ -2341,6 +2342,245 @@ def cmd_ausloeser(a):
         erg = ausloeser_lauf(k, agenten_definitionen())
         if erg["erster_lauf"] or erg["neu"] or erg["fehler"]:
             print(json.dumps({"ausloeser_lauf": erg}), flush=True)
+
+
+# ---------------------------------------------------------------- Wiedervorlagen (Fristen, die das Team selbst setzt)
+#
+# Laeuft alle 5 Minuten (Zeitplan "wiedervorlagen"), ohne KI:
+#   1. Neue Nachrichten in den Agentenraeumen lesen. Eine Wiedervorlage ist eine Nachricht, die so beginnt:
+#        ⏰ WIEDERVORLAGE [V-Vorgang] Titel
+#        Fällig: 2026-12-18 08:00        (auch 18.12.2026, 18.12., ohne Uhrzeit = 07:30 Uhr)
+#        Lage: …            Vorschlag: …   (beides freiwillig)
+#      Agenten setzen sie selbst (Regel in agenten/gemeinsam.md), der Eigentuemer kann sie auch selbst schreiben.
+#      Eine neue Wiedervorlage zum selben Vorgang ersetzt die alte, „Fällig: entfällt“ hebt sie auf.
+#   2. Ist sie faellig, legt der Doktor die Karte selbst in den Raum des Agenten, als dieser Agent (Leitstand zeigt sie
+#      sofort, auch wenn das Modell ausfaellt), und weckt den Agenten einmal: Er prueft den heutigen Stand und ersetzt
+#      die Karte bei Bedarf durch eine aktualisierte mit demselben Vorgang.
+#   3. Die geplanten Wiedervorlagen stehen fuer den Leitstand in daten/leitstand/wiedervorlagen.json.
+# Schalter in konfig.env: WIEDERVORLAGEN = an | aus (Standard an), WIEDERVORLAGE_UHRZEIT (Standard 07:30).
+
+WV_DIR = DATEN / "wiedervorlagen"
+WV_KOPF_RE = re.compile(r"^\W{0,3}\s*\**\s*WIEDERVORLAGE\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$", re.I)
+WV_FELD_RE = re.compile(r"(?i)^\**\s*(f(?:ä|ae)llig|lage|vorschlag)\s*\**\s*:\s*\**\s*(.*)$")
+WV_ISO_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ,]+(\d{1,2})[:.](\d{2}))?")
+WV_DE_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?:[ ,]+(?:um\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*(?:uhr)?)?", re.I)
+WV_TAGE = 14            # beim ersten Lauf so weit zurueck lesen
+WV_MAX_JE_LAUF = 10     # hoechstens so viele Karten je Lauf
+
+
+def wv_zeitzone(k: dict):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(k.get("ZEITZONE", "Europe/Berlin"))
+    except Exception:  # noqa: BLE001
+        return dt.datetime.now().astimezone().tzinfo
+
+
+def wv_datum(text: str, jetzt_lokal: dt.datetime, standard: str = "07:30") -> dt.datetime | None:
+    """Faelligkeit aus „2026-12-18 08:00“, „18.12.2026“, „Fr 18.12. 9 Uhr“. Ohne Jahr: naechstes passendes Datum."""
+    t = (text or "").strip()
+    h0, m0 = (int(x) for x in (standard.split(":") + ["0"])[:2])
+    m = WV_ISO_RE.search(t)
+    if m:
+        j, mo, ta = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        h, mi = (int(m.group(4)), int(m.group(5))) if m.group(4) else (h0, m0)
+    else:
+        m = WV_DE_RE.search(t)
+        if not m:
+            return None
+        ta, mo = int(m.group(1)), int(m.group(2))
+        j = int(m.group(3)) if m.group(3) else jetzt_lokal.year
+        if j < 100:
+            j += 2000
+        h = int(m.group(4)) if m.group(4) else h0
+        mi = int(m.group(5)) if m.group(5) else (0 if m.group(4) else m0)
+    try:
+        d = dt.datetime(j, mo, ta, h, mi, tzinfo=jetzt_lokal.tzinfo)
+    except ValueError:
+        return None
+    if m.re is WV_DE_RE and not m.group(3) and d < jetzt_lokal - dt.timedelta(days=60):
+        d = d.replace(year=d.year + 1)  # „05.01.“ im Dezember meint das naechste Jahr
+    return d
+
+
+def wv_lesen(text: str, jetzt_lokal: dt.datetime, standard: str = "07:30") -> dict | None:
+    zeilen = [z.strip() for z in (text or "").splitlines() if z.strip()]
+    if not zeilen:
+        return None
+    m = WV_KOPF_RE.match(zeilen[0])
+    if not m:
+        return None
+    wv = {"vorgang": m.group(1).strip(), "titel": m.group(2).strip(" *") or "(ohne Titel)", "lage": "", "vorschlag": ""}
+    faellig = ""
+    for z in zeilen[1:]:
+        f = WV_FELD_RE.match(z.replace("**", ""))
+        if f:
+            name = f.group(1).lower()
+            if name.startswith("f"):
+                faellig = f.group(2).strip()
+            else:
+                wv[name] = f.group(2).strip()[:600]
+    if re.search(r"(?i)\b(entf(ä|ae)llt|erledigt|aufgehoben|storniert)\b", faellig):
+        wv["aufheben"] = True
+        return wv
+    d = wv_datum(faellig, jetzt_lokal, standard)
+    if d is None:
+        wv["fehler"] = "Fällig fehlt oder ist kein Datum"
+    else:
+        wv["faellig"] = d.isoformat()
+    return wv
+
+
+def wv_karte(e: dict, jetzt_lokal: dt.datetime) -> str:
+    faellig = dt.datetime.fromisoformat(e["faellig"]).astimezone(jetzt_lokal.tzinfo)
+    gesetzt = dt.datetime.fromisoformat(e["gesetzt"]).astimezone(jetzt_lokal.tzinfo)
+    lage = (f"Wiedervorlage vom {gesetzt:%d.%m.} ({e.get('von') or 'Team'}), fällig {faellig:%d.%m. %H:%M} Uhr."
+            + (f" Damals: {e['lage']}" if e.get("lage") else ""))
+    return (f"🟡 ENTSCHEIDUNG [V-{e['vorgang']}] Wiedervorlage: {e['titel']}\n"
+            f"Lage: {lage}\n"
+            f"Vorschlag: {e.get('vorschlag') or 'Stand prüfen und entscheiden, wie es weitergeht.'}\n"
+            "Optionen: 1) Erledigt 2) Nachfassen 3) In einer Woche wieder vorlegen")
+
+
+def wv_weckauftrag(e: dict) -> str:
+    return (f"Wiedervorlage fällig: [V-{e['vorgang']}] {e['titel']}."
+            + (f" Lage beim Setzen: {e['lage']}" if e.get("lage") else "")
+            + " Im Leitstand liegt dazu jetzt eine Karte. Prüf den heutigen Stand mit deinen Werkzeugen (Postfach, Nahaus, "
+              "Verlauf in deinem Raum). Hat sich etwas geändert, antworte mit genau einer aktualisierten Karte im gewohnten "
+              f"Format mit demselben Vorgang [V-{e['vorgang']}]; sie ersetzt die Wiedervorlage im Leitstand. Sonst antworte "
+              "nur mit [SILENT]. Nichts senden, keine Entwürfe.")
+
+
+def wv_rc_kopf(slug: str, g: dict, uid: str) -> dict | None:
+    tok = g.get(f"RC_TOKEN_{slug.upper().replace('-', '_')}", "")
+    return {"X-User-Id": uid, "X-Auth-Token": tok} if uid and tok else None
+
+
+def wv_wecken(slug: str, d: dict, e: dict) -> None:
+    wann = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=10)).replace(microsecond=0).isoformat()
+    ziel = "telegram" if d.get("telegram") else "rocketchat"
+    p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "cron", "create", wann, wv_weckauftrag(e),
+             "--name", f"wiedervorlage-{e['id'][:30]}", "--deliver", ziel, "--repeat", "1"], check=False, still=True, timeout=120)
+    if p.returncode != 0:
+        raise Fehler(f"Weckauftrag fuer {slug} nicht angelegt: {(p.stderr or p.stdout).strip()[-200:]}")
+
+
+def wiedervorlagen_lauf(k: dict, defs: dict, rc=None, jetzt_utc: dt.datetime | None = None) -> dict:
+    """Ein Durchgang: neue Wiedervorlagen merken, faellige als Karte vorlegen. Gibt Zaehler zurueck."""
+    erg = {"neu": 0, "ersetzt": 0, "aufgehoben": 0, "fehler": 0, "vorgelegt": 0, "geweckt": 0}
+    if (k.get("WIEDERVORLAGEN") or "an").strip().lower() == "aus":
+        return erg
+    jetzt_utc = jetzt_utc or dt.datetime.now(dt.timezone.utc)
+    tz = wv_zeitzone(k)
+    jetzt_lokal = jetzt_utc.astimezone(tz)
+    standard = (k.get("WIEDERVORLAGE_UHRZEIT") or "07:30").strip()
+    try:
+        bots = json.loads((DATEN / "leitstand" / "konfig.json").read_text(encoding="utf-8")).get("bots") or {}
+    except (OSError, ValueError):
+        bots = {}
+    WV_DIR.mkdir(parents=True, exist_ok=True)
+    datei = WV_DIR / "zustand.json"
+    z = json.loads(datei.read_text()) if datei.exists() else {}
+    eintraege, seit = z.get("eintraege") or {}, z.get("seit") or {}
+    g = geheim()
+    rc = rc or RocketChat()
+    for slug, b in bots.items():
+        kopf = wv_rc_kopf(slug, g, b.get("user_id", ""))
+        if not kopf or not b.get("rid"):
+            continue
+        ab = seit.get(slug) or (jetzt_utc - dt.timedelta(days=WV_TAGE)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        s, d = rc.api("GET", f"groups.history?roomId={urllib.parse.quote(b['rid'])}&count=200&oldest={urllib.parse.quote(ab)}", kopf=kopf)
+        if s != 200:
+            erg["fehler"] += 1
+            print(json.dumps({"wiedervorlagen": slug, "fehler": f"Raum nicht lesbar ({s})"}), flush=True)
+            continue
+        neueste = ab
+        for n in sorted(d.get("messages") or [], key=lambda x: str(x.get("ts", ""))):
+            ts = str(n.get("ts", ""))
+            neueste = max(neueste, ts)
+            if n.get("tmid") or n.get("_id") in eintraege:
+                continue
+            wv = wv_lesen(n.get("msg", ""), jetzt_lokal, standard)
+            if not wv:
+                continue
+            wer = n.get("u", {})
+            vom_agent = wer.get("_id") == b.get("user_id")
+            schluessel = (slug, re.sub(r"\s+", "", wv["vorgang"].lower()))
+            for alt_id, alt in eintraege.items():  # gleicher Vorgang, noch nicht vorgelegt: der neue ersetzt den alten
+                if alt["status"] == "geplant" and (alt["agent"], re.sub(r"\s+", "", alt["vorgang"].lower())) == schluessel:
+                    alt["status"] = "aufgehoben" if wv.get("aufheben") else "ersetzt"
+                    alt["erledigt"] = jetzt_utc.isoformat()
+                    erg["aufgehoben" if wv.get("aufheben") else "ersetzt"] += 1
+            eintrag = {"id": n["_id"], "agent": slug, "vorgang": wv["vorgang"], "titel": wv["titel"][:200],
+                       "lage": wv["lage"], "vorschlag": wv["vorschlag"], "gesetzt": ts or jetzt_utc.isoformat(),
+                       "von": b.get("name", slug) if vom_agent else (wer.get("name") or wer.get("username") or "Team")}
+            if wv.get("aufheben"):
+                eintrag["status"] = "aufhebung"
+            elif wv.get("fehler"):
+                eintrag.update({"status": "fehler", "fehler": wv["fehler"]})
+                erg["fehler"] += 1
+            else:
+                eintrag.update({"status": "geplant", "faellig": wv["faellig"]})
+                erg["neu"] += 1
+            eintraege[n["_id"]] = eintrag
+        seit[slug] = neueste
+    # Faellige vorlegen
+    for e in sorted([e for e in eintraege.values() if e["status"] == "geplant"], key=lambda x: x["faellig"]):
+        if dt.datetime.fromisoformat(e["faellig"]) > jetzt_utc or erg["vorgelegt"] >= WV_MAX_JE_LAUF:
+            continue
+        b = bots.get(e["agent"]) or {}
+        kopf = wv_rc_kopf(e["agent"], g, b.get("user_id", ""))
+        if not kopf:
+            continue
+        s, d = rc.api("POST", "chat.postMessage", {"roomId": b["rid"], "text": wv_karte(e, jetzt_lokal)}, kopf=kopf)
+        if s != 200 or not d.get("success"):
+            erg["fehler"] += 1
+            print(json.dumps({"wiedervorlage": e["id"], "fehler": f"Karte nicht gepostet ({s})"}), flush=True)
+            continue
+        e.update({"status": "vorgelegt", "vorgelegt": jetzt_utc.isoformat(), "karte": (d.get("message") or {}).get("_id", "")})
+        erg["vorgelegt"] += 1
+        print(json.dumps({"wiedervorlage": e["id"], "agent": e["agent"], "vorgelegt": True}), flush=True)
+        if e["agent"] in defs and (k.get("WIEDERVORLAGE_WECKEN") or "an").strip().lower() != "aus":
+            try:
+                wv_wecken(e["agent"], defs[e["agent"]], e)
+                e["geweckt"] = True
+                erg["geweckt"] += 1
+            except Fehler as f:
+                print(json.dumps({"wiedervorlage": e["id"], "weckfehler": str(f)[:200]}), flush=True)
+    # Alte Eintraege nach 60 Tagen vergessen, Sicht fuer den Leitstand schreiben
+    grenze = (jetzt_utc - dt.timedelta(days=60)).isoformat()
+    eintraege = {i: e for i, e in eintraege.items() if e["status"] in ("geplant", "fehler") or
+                 max(e.get("vorgelegt", ""), e.get("erledigt", ""), e.get("gesetzt", "")) > grenze}
+    z = {"eintraege": eintraege, "seit": seit, "letzter_lauf": jetzt_utc.isoformat()}
+    tmp = datei.with_suffix(".tmp")
+    tmp.write_text(json.dumps(z, ensure_ascii=False))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, datei)
+    sicht = sorted([{f: e.get(f, "") for f in ("agent", "vorgang", "titel", "faellig", "status", "fehler", "von", "gesetzt")}
+                    | {"agent_name": (bots.get(e["agent"]) or {}).get("name", e["agent"])}
+                    for e in eintraege.values() if e["status"] in ("geplant", "fehler")],
+                   key=lambda x: x["faellig"] or "0")
+    if (DATEN / "leitstand").is_dir():
+        sicher_schreiben(DATEN / "leitstand" / "wiedervorlagen.json",
+                         json.dumps({"stand": jetzt_utc.isoformat(), "wiedervorlagen": sicht}, ensure_ascii=False))
+        try:
+            besitz_setzen(DATEN / "leitstand" / "wiedervorlagen.json", 65534)
+        except Exception:  # noqa: BLE001
+            pass
+    return erg
+
+
+def cmd_wiedervorlagen(a):
+    import fcntl
+    WV_DIR.mkdir(parents=True, exist_ok=True)
+    with open(WV_DIR / ".sperre", "w") as sperre:
+        try:
+            fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        erg = wiedervorlagen_lauf(konfig(), agenten_definitionen())
+        if any(erg.values()):
+            print(json.dumps({"wiedervorlagen_lauf": erg}), flush=True)
 
 
 def cmd_zeitplaene(a):
@@ -3158,7 +3398,7 @@ def sperre_zurueck(warten_s: int = 1800) -> None:
         git("checkout", "-q", "-f", "main", check=False)  # ein anderer Lauf kann auf einem Branch geendet haben
 
 
-OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen", "nahaus-werkzeuge", "ausloeser"}
+OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen", "nahaus-werkzeuge", "ausloeser", "wiedervorlagen"}
 
 
 def main():
@@ -3215,6 +3455,7 @@ def main():
     s.add_argument("--erzwingen", action="store_true")
     s.set_defaults(f=cmd_vorlage_uebernehmen)
     sub.add_parser("ausloeser", help="neue Mails: Notfall melden, Agenten wecken (Zeitplan jede Minute)").set_defaults(f=cmd_ausloeser)
+    sub.add_parser("wiedervorlagen", help="faellige Wiedervorlagen als Karte vorlegen (Zeitplan alle 5 Minuten)").set_defaults(f=cmd_wiedervorlagen)
     sub.add_parser("zeitplaene", help="systemd-Zeitplaene neu schreiben und aktivieren").set_defaults(f=cmd_zeitplaene)
     s = sub.add_parser("telegram-koppeln")
     s.add_argument("code")
