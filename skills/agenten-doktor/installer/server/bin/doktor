@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -2129,6 +2130,8 @@ def cmd_abgleich(a):
 
 AUSLOESER_DIR = DATEN / "ausloeser"
 AUSLOESER_MAX_WECKEN = 5          # je Lauf, der Rest folgt eine Minute spaeter
+# Alle eingehenden Mails, nicht nur der Posteingang: alte Agenten und Filter archivieren schnell (z. B. Postscan-Mails).
+AUSLOESER_SUCHE = "newer_than:2d -in:sent -in:draft -in:chats"
 AUSLOESER_VERSUCHE = 10           # Telegram-Versuche je Notfall-Mail
 NOTFALL_MUSTER = [
     ("Wasserschaden", r"wasserschaden"), ("Rohrbruch", r"rohrbruch"), ("Überschwemmung", r"[üu]e?berschwemm|[üu]e?berflut"),
@@ -2257,12 +2260,13 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
     datei = AUSLOESER_DIR / "zustand.json"
     z = json.loads(datei.read_text()) if datei.exists() else {}
     gesehen, offen, threads = z.get("gesehen") or {}, z.get("offen") or {}, z.get("notfall_threads") or {}
-    ids = [m["id"] for m in (wache_lesen("messages?q=in%3Ainbox%20newer_than%3A2d&maxResults=50").get("messages") or [])
+    ids = [m["id"] for m in (wache_lesen("messages?q=" + urllib.parse.quote(AUSLOESER_SUCHE) + "&maxResults=50").get("messages") or [])
            if re.fullmatch(r"[A-Za-z0-9_-]{1,200}", m.get("id", ""))]
     jetzt_s = time.time()
-    if not z:  # erster Lauf: Bestand merken, nichts melden
+    if not z or z.get("suche") != AUSLOESER_SUCHE:  # erster Lauf oder neue Suche: Bestand merken, nichts melden
         erg["erster_lauf"] = True
-        z = {"gesehen": {i: jetzt_s for i in ids}, "offen": {}, "start": jetzt_s}
+        z = {"gesehen": {**gesehen, **{i: jetzt_s for i in ids}}, "offen": offen, "start": z.get("start", jetzt_s),
+             "notfall_threads": threads, "suche": AUSLOESER_SUCHE}
     else:
         slug = ausloeser_agent(k, defs)
         agent_name = defs.get(slug, {}).get("name", slug) if wecken in ("karte", "voll") else ""

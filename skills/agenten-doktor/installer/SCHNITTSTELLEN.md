@@ -116,8 +116,8 @@ Jeder Aufruf wird protokolliert (Agent, Aktion, Status, Grund), nie Inhalte.
 OAuth-Scope: `gmail.modify` (deckt Lesen, Entwuerfe, Labels; was davon erlaubt ist, entscheidet die Wache).
 
 ### Ausloeser: neue Mails melden Notfaelle und wecken den Agenten
-`doktor ausloeser` laeuft jede Minute (Zeitplan `ausloeser`, ohne Sperre des Doktors, ohne KI). Er liest neue Mails im
-Posteingang ueber die Postfach-Wache mit dem eigenen Zugang `ausloeser` (`POSTFACH_NUR_LESEN`: nur GET, sonst 403
+`doktor ausloeser` laeuft jede Minute (Zeitplan `ausloeser`, ohne Sperre des Doktors, ohne KI). Er liest neue eingehende Mails
+(auch schon archivierte, ohne Gesendet und Entwuerfe) ueber die Postfach-Wache mit dem eigenen Zugang `ausloeser` (`POSTFACH_NUR_LESEN`: nur GET, sonst 403
 `nur-lesen`). Der erste Lauf merkt sich nur den Bestand. Schalter in `konfig.env`, Standard jeweils `aus`:
 - `AUSLOESER_NOTFALL` = `aus` | `schatten` (nur protokollieren) | `an`: Notfall-Stichworte (Wasserschaden, Rohrbruch,
   Gasgeruch, Brand, Einbruch, Stromausfall, Heizungsausfall, Aufzug, Notfall; weitere in `AUSLOESER_STICHWORTE`) im

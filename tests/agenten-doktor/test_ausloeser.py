@@ -202,6 +202,23 @@ class AusloeserTest(unittest.TestCase):
             self.assertEqual(self.d.notfall_stichwort(text), erwartet, text)
         self.assertEqual(self.d.notfall_stichwort("Schimmel im Bad", ["Schimmel"]), "Schimmel")
 
+    def test_neue_suche_merkt_bestand_neu(self):
+        """Archivierte Mails (z. B. Postscan, vom alten Agenten schon einsortiert) zaehlen mit; nach einem Wechsel der
+        Suche wird der Bestand nur gemerkt, nicht nachgemeldet."""
+        self.assertIn("-in:sent", self.d.AUSLOESER_SUCHE)
+        self.assertNotIn("in:inbox", self.d.AUSLOESER_SUCHE)
+        self.lauf()
+        datei = self.d.AUSLOESER_DIR / "zustand.json"
+        z = json.loads(datei.read_text())
+        z["suche"] = "in:inbox newer_than:2d"
+        datei.write_text(json.dumps(z))
+        self.postfach["a1"] = mail("a1", "Scan: Brief vom Amt", "Neuer Brief eingegangen")
+        erg = self.lauf()
+        self.assertTrue(erg["erster_lauf"])
+        self.assertEqual(self.weckrufe, [])
+        self.postfach["a2"] = mail("a2", "Scan: Brief vom Versorger", "Neuer Brief eingegangen")
+        self.assertEqual(self.lauf()["geweckt"], 1)
+
     def test_ausloeser_agent(self):
         self.assertEqual(self.d.ausloeser_agent({"AUSLOESER_AGENT": "kurt"}, DEFS), "vera")  # kurt hat kein gmail
         self.assertEqual(self.d.ausloeser_agent({}, DEFS), "vera")
