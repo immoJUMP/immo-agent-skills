@@ -1962,6 +1962,7 @@ ZEITPLAENE = {
     "testfragen": ("*:0/15", "testfragen --offen", "Testfragen nach freigegebenen Aenderungen"),
     "ausloeser": ("minutely", "ausloeser", "neue Mails: Notfall melden, zustaendigen Agenten wecken"),
     "wiedervorlagen": ("*:0/5", "wiedervorlagen", "faellige Wiedervorlagen als Karte vorlegen"),
+    "sicherung-pruefen": ("Sun *-*-* 05:00", "sicherung-pruefen", "Wiederherstellung der Sicherung proben"),
 }
 
 
@@ -2570,6 +2571,74 @@ def wiedervorlagen_lauf(k: dict, defs: dict, rc=None, jetzt_utc: dt.datetime | N
     return erg
 
 
+def sicherung_env(k: dict, g: dict) -> dict:
+    env = dict(os.environ, RESTIC_REPOSITORY=k.get("RESTIC_REPOSITORY", str(DATEN / "sicherung" / "restic")),
+               RESTIC_PASSWORD=g["RESTIC_PASSWORD"])
+    for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        if g.get(key):
+            env[key] = g[key]
+    return env
+
+
+def cmd_sicherung_pruefen(a):
+    """Probe der Wiederherstellung: letzten Stand in einen leeren Ordner zurueckspielen, Archiv pruefen,
+    Pflichtdateien und Chat-Dump kontrollieren (mongorestore --dryRun). Aendert nichts am laufenden System."""
+    import tempfile
+    k, g = konfig(), geheim()
+    env = sicherung_env(k, g)
+    probleme, fakten = [], []
+    p = run(["restic", "check", "--read-data-subset=5%"], env=env, check=False, still=True, timeout=1800)
+    if p.returncode != 0:
+        probleme.append("restic check: " + (p.stderr or p.stdout or "").strip()[-200:])
+    p = run(["restic", "snapshots", "--latest", "1", "--json", "--tag", "doktor"], env=env, check=False, still=True)
+    try:
+        snap = json.loads(p.stdout or "[]")[-1]
+    except (ValueError, IndexError):
+        snap = None
+    ziel = Path(tempfile.mkdtemp(prefix="doktor-probe-", dir=str(DATEN.parent)))
+    try:
+        if not snap:
+            probleme.append("kein Sicherungsstand gefunden")
+        else:
+            fakten.append(f"Stand {snap.get('time', '')[:16].replace('T', ' ')}")
+            p = run(["restic", "restore", snap["id"], "--target", str(ziel)], env=env, check=False, still=True, timeout=3600)
+            if p.returncode != 0:
+                probleme.append("restore: " + (p.stderr or "").strip()[-200:])
+            wurzel = ziel / str(BASIS).lstrip("/")
+            pflicht = {"konfig.env": BASIS / "konfig.env", "Geheimnisse": GEHEIM_DIR / "geheim.env",
+                       "Leitstand": DATEN / "leitstand" / "konfig.json", "Chat-Dump": DATEN / "sicherung" / "dumps" / "rocketchat.archive.gz"}
+            for name, orig in pflicht.items():
+                f = ziel / str(orig).lstrip("/")
+                if not f.exists() or f.stat().st_size == 0:
+                    probleme.append(f"{name} fehlt in der Sicherung")
+            dateien = sum(1 for _ in wurzel.rglob("*")) if wurzel.exists() else 0
+            fakten.append(f"{dateien} Dateien zurueckgespielt")
+            dump = ziel / str(DATEN / "sicherung" / "dumps" / "rocketchat.archive.gz").lstrip("/")
+            if dump.exists():
+                run(["docker", "cp", str(dump), "agenten-mongo-1:/tmp/probe.archive.gz"], check=False, still=True)
+                q = run(["docker", "exec", "agenten-mongo-1", "mongorestore", "--dryRun", "--gzip", "--archive=/tmp/probe.archive.gz"],
+                        check=False, still=True, timeout=900)
+                run(["docker", "exec", "agenten-mongo-1", "rm", "-f", "/tmp/probe.archive.gz"], check=False, still=True)
+                text = (q.stderr or "") + (q.stdout or "")
+                m = re.search(r"(\d+) document\(s\) restored successfully", text)
+                if q.returncode != 0:
+                    probleme.append("Chat-Dump nicht lesbar: " + text.strip()[-200:])
+                else:
+                    groesse = f"{dump.stat().st_size / 1e6:.1f} MB"
+                    fakten.append(f"Chat-Dump lesbar ({m.group(1)} Dokumente)" if m and int(m.group(1)) else f"Chat-Dump lesbar ({groesse})")
+    finally:
+        shutil.rmtree(ziel, ignore_errors=True)
+    ok = not probleme
+    ziel_text = "auf demselben Server" if not k.get("RESTIC_REPOSITORY") else "extern"
+    ergebnis = ("ok, " if ok else "FEHLER, ") + ", ".join(fakten + probleme) + f", Ziel {ziel_text}"
+    z = zustand()
+    z["sicherung_geprobt"] = {"zeit": jetzt().isoformat(), "ok": ok, "ergebnis": ergebnis[:300]}
+    zustand_speichern(z)
+    logbuch("Wiederherstellung geprobt: " + ("ok" if ok else "FEHLER"), fakten + probleme, "wartung" if ok else "fehler")
+    print(ergebnis)
+    sys.exit(0 if ok else 2)
+
+
 def cmd_wiedervorlagen(a):
     import fcntl
     WV_DIR.mkdir(parents=True, exist_ok=True)
@@ -2751,6 +2820,13 @@ def pruefungen(mit_modell: bool) -> list:
     else:
         alter = (jetzt() - dt.datetime.fromisoformat(letzte)).total_seconds() / 3600
         erg.append((GRUEN if alter < 30 else GELB if alter < 72 else ROT, "Sicherung", f"zuletzt vor {alter:.0f} Std."))
+    probe = zustand().get("sicherung_geprobt") or {}
+    if not probe:
+        erg.append((GELB, "Wiederherstellung", "noch nie geprobt (doktor sicherung-pruefen)"))
+    else:
+        tage = (jetzt() - dt.datetime.fromisoformat(probe["zeit"])).total_seconds() / 86400
+        erg.append((GRUEN if probe.get("ok") and tage < 10 else GELB, "Wiederherstellung",
+                    f"geprobt vor {tage:.0f} Tagen: {probe.get('ergebnis', '')}"[:200]))
     if mit_modell:
         for s in defs:
             if st.get(f"agent-{s}", ("",))[0] == "running":
@@ -3429,6 +3505,7 @@ def main():
     s.add_argument("--testen-nur", action="store_true")
     s.set_defaults(f=cmd_aktualisieren)
     sub.add_parser("sichern").set_defaults(f=cmd_sichern)
+    sub.add_parser("sicherung-pruefen", help="Wiederherstellung proben (zurueckspielen in leeren Ordner, pruefen)").set_defaults(f=cmd_sicherung_pruefen)
     s = sub.add_parser("logbuch")
     s.add_argument("text")
     s.add_argument("--zeile", action="append")
