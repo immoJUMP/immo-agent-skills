@@ -115,6 +115,23 @@ SHA-256-Pruefsumme), der Leitstand zeigt sie unter „Entwürfe“. Antwort an d
 Jeder Aufruf wird protokolliert (Agent, Aktion, Status, Grund), nie Inhalte.
 OAuth-Scope: `gmail.modify` (deckt Lesen, Entwuerfe, Labels; was davon erlaubt ist, entscheidet die Wache).
 
+### Ausloeser: neue Mails melden Notfaelle und wecken den Agenten
+`doktor ausloeser` laeuft jede Minute (Zeitplan `ausloeser`, ohne Sperre des Doktors, ohne KI). Er liest neue Mails im
+Posteingang ueber die Postfach-Wache mit dem eigenen Zugang `ausloeser` (`POSTFACH_NUR_LESEN`: nur GET, sonst 403
+`nur-lesen`). Der erste Lauf merkt sich nur den Bestand. Schalter in `konfig.env`, Standard jeweils `aus`:
+- `AUSLOESER_NOTFALL` = `aus` | `schatten` (nur protokollieren) | `an`: Notfall-Stichworte (Wasserschaden, Rohrbruch,
+  Gasgeruch, Brand, Einbruch, Stromausfall, Heizungsausfall, Aufzug, Notfall; weitere in `AUSLOESER_STICHWORTE`) im
+  Betreff und im neuen Teil der Mail (Zitate zaehlen nicht, Rundschreiben mit `List-Unsubscribe` auch nicht) gehen
+  sofort per Telegram in die Meldegruppe: Stichwort, Betreff, Uhrzeit, kein Absender. Hoechstens eine Meldung je
+  Gmail-Thread in 24 Stunden; scheitert Telegram, versucht er es jede Minute erneut (bis zu 10 Mal).
+- `AUSLOESER_WECKEN` = `aus` | `schatten` | `karte` | `voll`: ein einmaliger Hermes-Auftrag beim Agenten
+  `AUSLOESER_AGENT` (Standard: erster Agent mit `gmail`). Im Befehl steht nur die Gmail-ID, der Agent liest die Mail
+  selbst. `karte` = Testbetrieb neben alten Agenten: keine Entwuerfe, keine Labels, nur eine Karte, wenn der Eigentuemer
+  handeln muss, sonst `[SILENT]` (dann erscheint nichts). Hoechstens 5 Weckrufe je Minute.
+Zustand in `daten/ausloeser/zustand.json`; Protokoll (Journal von `doktor-ausloeser.service`) nur mit Gmail-IDs und
+Stichworten. `doktor check` meldet den Ausloeser rot, wenn er 15 Minuten nicht gelaufen ist. Neue Zeitplaene nach
+einem Update: `doktor zeitplaene`.
+
 ### Leitstand: Entscheidungskarten und Rueckfragen
 Karten im Format aus `agenten/gemeinsam.md` (`🟡 ENTSCHEIDUNG [V-…]`, Lage, Vorschlag, Optionen). Der Inhaber
 antwortet im Thread der Karte (`POST /api/antwort` mit karte, text, art). `art: entscheidung` (Standard) schliesst

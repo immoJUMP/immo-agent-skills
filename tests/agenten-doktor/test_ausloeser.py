@@ -1,0 +1,211 @@
+"""Ausloeser des Doktors: neue Mails melden Notfaelle ohne KI und wecken den zustaendigen Agenten.
+
+Braucht PyYAML (auf dem Server vorhanden). Lauf: python3 -m unittest discover -s tests/agenten-doktor
+"""
+import base64
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+try:
+    import yaml  # noqa: F401
+    HAT_YAML = True
+except ImportError:
+    HAT_YAML = False
+
+REPO = Path(__file__).resolve().parents[2]
+PFAD = os.environ.get("DOKTOR_PFAD") or str(REPO / "skills/agenten-doktor/installer/server/bin/doktor")
+DEFS = {"vera": {"name": "Vera", "werkzeuge": ["gmail", "nahaus"]}, "kurt": {"name": "Kurt", "werkzeuge": [], "telegram": True}}
+
+
+def doktor_laden(basis: Path):
+    os.environ["AGENTEN_BASIS"] = str(basis)
+    loader = importlib.machinery.SourceFileLoader("doktor_ausloeser", PFAD)
+    spec = importlib.util.spec_from_loader("doktor_ausloeser", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def b64(text):
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+def mail(mid, betreff, text, html=False, thread=None, **koepfe):
+    kopf = [{"name": "Subject", "value": betreff}, {"name": "From", "value": "Mieterin <mieterin@example.org>"}]
+    kopf += [{"name": k.replace("_", "-"), "value": v} for k, v in koepfe.items()]
+    if html:
+        payload = {"mimeType": "multipart/alternative", "headers": kopf,
+                   "parts": [{"mimeType": "text/html", "body": {"data": b64(f"<p>{text}</p>")}}]}
+    else:
+        payload = {"mimeType": "multipart/mixed", "headers": kopf, "parts": [
+            {"mimeType": "multipart/alternative", "parts": [
+                {"mimeType": "text/plain", "body": {"data": b64(text)}},
+                {"mimeType": "text/html", "body": {"data": b64("<p>anders</p>")}}]},
+            {"mimeType": "application/pdf", "filename": "a.pdf", "body": {"attachmentId": "x"}}]}
+    return {"id": mid, "threadId": thread or f"t-{mid}", "snippet": text[:50], "payload": payload}
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class AusloeserTest(unittest.TestCase):
+    def setUp(self):
+        self.d = doktor_laden(Path(tempfile.mkdtemp()))
+        self.d.logbuch = lambda *a, **k: None
+        self.postfach = {}          # id -> Nachricht, neueste zuerst wie bei Gmail
+        self.telegramm, self.weckrufe, self.lesefehler = [], [], set()
+        self.d.wache_lesen = self.wache
+        self.d.telegram_meldung = self.telegram
+        self.d.run = self.befehl
+        self.k = {"AUSLOESER_NOTFALL": "an", "AUSLOESER_WECKEN": "karte", "AUSLOESER_AGENT": "vera"}
+
+    def wache(self, pfad):
+        if pfad.startswith("messages?"):
+            return {"messages": [{"id": i} for i in reversed(list(self.postfach))]}
+        mid = pfad.split("/")[1].split("?")[0]
+        if mid in self.lesefehler:
+            raise self.d.Fehler("Postfach-Wache antwortet mit 502 (messages).")
+        return self.postfach[mid]
+
+    def telegram(self, text):
+        self.telegramm.append(text)
+
+    def befehl(self, cmd, **kw):
+        self.weckrufe.append(cmd)
+
+        class P:
+            returncode, stdout, stderr = 0, "", ""
+        return P()
+
+    def lauf(self, k=None):
+        return self.d.ausloeser_lauf(self.k if k is None else k, DEFS)
+
+    def test_erster_lauf_merkt_bestand(self):
+        self.postfach["alt1"] = mail("alt1", "Wasserschaden im Keller", "Bitte kommen")
+        erg = self.lauf()
+        self.assertTrue(erg["erster_lauf"])
+        self.assertEqual((self.telegramm, self.weckrufe), ([], []))
+        self.assertEqual(self.lauf()["neu"], 0)
+
+    def test_notfall_meldet_ohne_ki_und_weckt(self):
+        self.lauf()
+        self.postfach["n1"] = mail("n1", "Dringend: Wasser läuft durch die Decke", "Seit heute Abend tropft es im Bad.")
+        erg = self.lauf()
+        self.assertEqual((erg["neu"], erg["gemeldet"], erg["geweckt"]), (1, 1, 1))
+        self.assertIn("Wasser läuft", self.telegramm[0])
+        self.assertIn("Betreff: Dringend: Wasser läuft durch die Decke", self.telegramm[0])
+        self.assertNotIn("mieterin@example.org", self.telegramm[0])  # kein Absender nach Telegram
+        cmd = self.weckrufe[0]
+        self.assertEqual(cmd[:8], ["docker", "exec", "-u", "hermes", "agent-vera", "hermes", "cron", "create"])
+        auftrag = cmd[9]
+        self.assertIn("Gmail-ID n1", auftrag)
+        self.assertIn("🔴 DRINGEND", auftrag)
+        self.assertIn("keine Entwuerfe", auftrag)
+        self.assertNotIn("Decke", " ".join(cmd))  # kein Mailinhalt im Befehl
+        self.assertIn("T", cmd[8])  # ISO-Zeitpunkt = einmaliger Auftrag, nicht "1m" (das wiederholt sich)
+        self.assertEqual(cmd[cmd.index("--deliver") + 1], "rocketchat")
+        # naechster Lauf: nichts doppelt
+        self.lauf()
+        self.assertEqual((len(self.telegramm), len(self.weckrufe)), (1, 1))
+
+    def test_normale_mail_nur_wecken(self):
+        self.lauf()
+        self.postfach["m1"] = mail("m1", "Nebenkostenabrechnung 2025", "Ich habe eine Frage zur Abrechnung.")
+        erg = self.lauf()
+        self.assertEqual((erg["gemeldet"], erg["geweckt"]), (0, 1))
+        self.assertNotIn("Notfallfilter", self.weckrufe[0][9])
+        self.assertIn("[SILENT]", self.weckrufe[0][9])
+
+    def test_rundschreiben_kein_notfall(self):
+        self.lauf()
+        self.postfach["r1"] = mail("r1", "5 Tipps gegen Wasserschaden im Winter", "Jetzt lesen", List_Unsubscribe="<mailto:x@y>")
+        erg = self.lauf()
+        self.assertEqual((erg["notfall"], erg["gemeldet"]), (0, 0))
+        self.assertEqual(len(self.weckrufe), 1)  # geweckt wird trotzdem, der Agent antwortet [SILENT]
+
+    def test_zitat_loest_nichts_aus(self):
+        self.lauf()
+        self.postfach["z1"] = mail("z1", "Re: Ihre Meldung", "Danke, der Elektriker kommt morgen.\n\n"
+                                   "Am Mi., 10. Dez. 2026 um 08:17 Uhr schrieb Verwaltung:\n> Vielen Dank fuer Ihre Meldung zum Stromausfall.")
+        self.postfach["z2"] = mail("z2", "Re: Termin", "Passt.\n> kein Strom im Haus")
+        self.assertEqual(self.lauf()["notfall"], 0)
+        self.assertEqual(self.d.notfall_stichwort(self.d.ohne_zitat("Neu: Rohrbruch!\nAm 1.1. schrieb X:\nalt")), "Rohrbruch")
+
+    def test_ein_alarm_je_thread_und_tag(self):
+        self.lauf()
+        for i in range(3):
+            self.postfach[f"h{i}"] = mail(f"h{i}", "Re: Heizung", "Die Heizung ist ausgefallen, bitte helfen.", thread="t-heizung")
+        erg = self.lauf()
+        self.assertEqual((erg["notfall"], erg["gemeldet"], erg["geweckt"]), (3, 1, 3))
+        self.assertEqual(len(self.telegramm), 1)
+        self.postfach["g1"] = mail("g1", "Gasgeruch", "Es riecht nach Gas", thread="t-gas")  # anderer Fall: eigene Meldung
+        self.lauf()
+        self.assertEqual(len(self.telegramm), 2)
+
+    def test_schatten_meldet_und_weckt_nicht(self):
+        self.lauf()
+        self.postfach["n1"] = mail("n1", "Rohrbruch", "Alles nass")
+        erg = self.lauf({"AUSLOESER_NOTFALL": "schatten", "AUSLOESER_WECKEN": "schatten"})
+        self.assertEqual((erg["notfall"], erg["gemeldet"], erg["geweckt"]), (1, 0, 0))
+        self.assertEqual((self.telegramm, self.weckrufe), ([], []))
+
+    def test_aus_liest_nicht(self):
+        self.d.wache_lesen = lambda p: self.fail("darf nicht lesen")
+        self.assertEqual(self.lauf({})["neu"], 0)
+
+    def test_telegram_fehler_wird_wiederholt(self):
+        self.lauf()
+        self.postfach["n1"] = mail("n1", "Gasgeruch im Treppenhaus", "Es riecht stark nach Gas.")
+        fehlgeschlagen = []
+
+        def kaputt(text):
+            fehlgeschlagen.append(text)
+            raise self.d.Fehler("Telegram-Nachricht nicht zugestellt (502).")
+        self.d.telegram_meldung = kaputt
+        erg = self.lauf()
+        self.assertEqual(erg["fehler"], 1)
+        self.d.telegram_meldung = self.telegram
+        self.lauf()
+        self.assertEqual(len(self.telegramm), 1)
+        self.assertIn("Gasgeruch", self.telegramm[0])
+
+    def test_lesefehler_gibt_nach_zehn_versuchen_auf(self):
+        self.lauf()
+        self.postfach["x1"] = mail("x1", "egal", "egal")
+        self.lesefehler.add("x1")
+        for _ in range(10):
+            self.lauf()
+        z = json.loads((self.d.AUSLOESER_DIR / "zustand.json").read_text())
+        self.assertNotIn("x1", z["offen"])
+        self.assertIn("x1", z["gesehen"])
+
+    def test_hoechstens_fuenf_weckrufe_je_lauf(self):
+        self.lauf()
+        for i in range(7):
+            self.postfach[f"m{i}"] = mail(f"m{i}", f"Frage {i}", "Hallo")
+        self.lauf()
+        self.assertEqual(len(self.weckrufe), 5)
+        self.lauf()
+        self.assertEqual(len(self.weckrufe), 7)
+
+    def test_html_mail_und_stichworte(self):
+        m = self.d.mail_auswerten(mail("h1", "Hallo", "Bei uns ist ein Rohrbruch", html=True))
+        self.assertEqual(self.d.notfall_stichwort(m["betreff"] + "\n" + m["text"]), "Rohrbruch")
+        for text, erwartet in [("Die Heizung ist ausgefallen", "Heizungsausfall"), ("Es brennt im Keller", "Brand"),
+                               ("Feuerwehr war da", "Brand"), ("Einbruch in den Keller", "Einbruch"),
+                               ("Wir haben seit gestern keinen Strom", ""), ("kein Strom im Haus", "Stromausfall"),
+                               ("Brandschutzpruefung am Montag", ""), ("Brandenburg", ""), ("Rechnung Feuerversicherung", ""),
+                               ("Mieterhöhung", ""), ("Bitte Wohnung besichtigen", "")]:
+            self.assertEqual(self.d.notfall_stichwort(text), erwartet, text)
+        self.assertEqual(self.d.notfall_stichwort("Schimmel im Bad", ["Schimmel"]), "Schimmel")
+
+    def test_ausloeser_agent(self):
+        self.assertEqual(self.d.ausloeser_agent({"AUSLOESER_AGENT": "kurt"}, DEFS), "vera")  # kurt hat kein gmail
+        self.assertEqual(self.d.ausloeser_agent({}, DEFS), "vera")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -678,6 +678,7 @@ def postfach_konfigurieren(defs: dict) -> bool:
         return False
     mit_gmail = {s: d for s, d in defs.items() if "gmail" in (d.get("werkzeuge") or [])}
     zugaenge = [f"{s}:{postfach_schluessel(s)}" for s in mit_gmail]
+    zugaenge.append(f"ausloeser:{postfach_schluessel('ausloeser')}")  # Doktor-Ausloeser, darf nur lesen
     # Jeder Agent setzt nur Labels unter seinem eigenen Namen (Vera/…), nie die eines anderen.
     praefixe = ",".join(f"{s}:{d.get('name', s)}/" for s, d in mit_gmail.items())
     # Neue Mails (ohne Thread) nur an diese festen Adressen, kommagetrennt in konfig.env.
@@ -686,7 +687,7 @@ def postfach_konfigurieren(defs: dict) -> bool:
         "GMAIL_CLIENT_ID": g.get("GMAIL_CLIENT_ID", ""), "GMAIL_CLIENT_SECRET": g.get("GMAIL_CLIENT_SECRET", ""),
         "GMAIL_REFRESH_TOKEN": g["GMAIL_REFRESH_TOKEN"], "POSTFACH_ZUGAENGE": ",".join(zugaenge),
         "POSTFACH_AGENT_PRAEFIXE": praefixe, "POSTFACH_EMPFAENGER": empfaenger,
-        "POSTFACH_KARTEN": "/karten"}, "nur fuer die Postfach-Wache")
+        "POSTFACH_KARTEN": "/karten", "POSTFACH_NUR_LESEN": "ausloeser"}, "nur fuer die Postfach-Wache")
     return True
 
 
@@ -1958,6 +1959,7 @@ ZEITPLAENE = {
     "sichern": ("*-*-* 03:00", "sichern", "naechtliche Sicherung"),
     "agenten-check": ("Sun *-*-* 19:00", "agenten-check", "woechentlicher Agenten-Check"),
     "testfragen": ("*:0/15", "testfragen --offen", "Testfragen nach freigegebenen Aenderungen"),
+    "ausloeser": ("minutely", "ausloeser", "neue Mails: Notfall melden, zustaendigen Agenten wecken"),
 }
 
 
@@ -2109,6 +2111,239 @@ def cmd_abgleich(a):
         info("Abgleich: nichts zu tun.")
 
 
+# ---------------------------------------------------------------- Ausloeser (Postfach weckt Agenten)
+#
+# Laeuft jede Minute (Zeitplan "ausloeser"), ohne Sperre des Doktors und ohne KI:
+#   1. Neue Mails im Posteingang ueber die Postfach-Wache lesen (eigener Schluessel, darf nur lesen).
+#   2. Notfallfilter mit festen Stichworten: Treffer gehen sofort per Telegram in die Meldegruppe.
+#      Das funktioniert auch, wenn das Modell ausfaellt.
+#   3. Den zustaendigen Agenten wecken: ein einmaliger Hermes-Auftrag mit der Gmail-ID. Der Agent liest die
+#      Mail selbst. Sein Ergebnis landet oben in seinem Raum, eine Karte also im Leitstand; ohne Handlungsbedarf
+#      antwortet er mit [SILENT] und es erscheint nichts.
+# Schalter in konfig.env (Standard ueberall "aus"):
+#   AUSLOESER_NOTFALL  aus | schatten | an          schatten = nur protokollieren
+#   AUSLOESER_WECKEN   aus | schatten | karte | voll  karte = nur Karte, keine Entwuerfe (Mischbetrieb)
+#   AUSLOESER_AGENT    Slug des Agenten, der geweckt wird (Standard: erster Agent mit gmail)
+#   AUSLOESER_STICHWORTE  weitere Notfall-Stichworte, mit Komma
+# Ins Protokoll kommen nur Gmail-IDs und Stichworte, nie Absender, Betreff oder Text.
+
+AUSLOESER_DIR = DATEN / "ausloeser"
+AUSLOESER_MAX_WECKEN = 5          # je Lauf, der Rest folgt eine Minute spaeter
+AUSLOESER_VERSUCHE = 10           # Telegram-Versuche je Notfall-Mail
+NOTFALL_MUSTER = [
+    ("Wasserschaden", r"wasserschaden"), ("Rohrbruch", r"rohrbruch"), ("Überschwemmung", r"[üu]e?berschwemm|[üu]e?berflut"),
+    ("Wasser läuft", r"wasser\s+(l[äa]e?uft|tropft|steht|kommt\s+(aus|durch|von))"),
+    ("Gasgeruch", r"gasgeruch|gasleck|riecht\s+(\w+\s+)?nach\s+gas"),
+    ("Brand", r"\bbrand\b|\bbrennt\b|\bfeuer\b|feuerwehr|\brauch\s+(im|in|aus)\b"),
+    ("Einbruch", r"einbruch|eingebrochen"), ("Stromausfall", r"stromausfall|kein\s+strom"),
+    ("Heizungsausfall", r"heizungsausfall|heizung\s+(ist\s+)?(ausgefallen|aus\b|kaputt|geht\s+nicht)|keine\s+heizung|kein\s+warmwasser"),
+    ("Aufzug", r"(im|in\s+dem)\s+aufzug\s+(stecken|eingeschlossen)|aufzug\s+steckt"),
+    ("Notfall", r"\bnotfall\b|\bnotruf\b"),
+]
+
+
+def notfall_stichwort(text: str, extra: list | None = None) -> str:
+    t = (text or "").lower()
+    for name, muster in NOTFALL_MUSTER:
+        if re.search(muster, t):
+            return name
+    for wort in extra or []:
+        if wort and wort.lower() in t:
+            return wort
+    return ""
+
+
+def _mail_text(teil: dict, tiefe: int = 0) -> str:
+    """Reiner Text aus einer Gmail-Nachricht (format=full); HTML nur, wenn es keinen Text gibt."""
+    if tiefe > 8:
+        return ""
+    import base64
+    typ = (teil.get("mimeType") or "").lower()
+    daten = (teil.get("body") or {}).get("data")
+    if daten and typ in ("text/plain", "text/html"):
+        try:
+            roh = base64.urlsafe_b64decode(daten + "=" * (-len(daten) % 4)).decode("utf-8", "replace")
+        except (ValueError, TypeError):
+            return ""
+        return roh if typ == "text/plain" else re.sub(r"<[^>]+>", " ", roh)
+    texte = [_mail_text(p, tiefe + 1) for p in teil.get("parts") or []]
+    klar = [t for t, p in zip(texte, teil.get("parts") or []) if (p.get("mimeType") or "").lower() != "text/html" and t]
+    return "\n".join(klar or [t for t in texte if t])
+
+
+ZITAT_BEGINN = re.compile(r"(?im)^\s*(am\b.{0,120}\bschrieb\b|on\b.{0,120}\bwrote\b|-{2,}\s*(urspr(ü|ue)ngliche|original)"
+                          r"|von:\s.*$\n\s*(gesendet|datum|sent):)")
+
+
+def ohne_zitat(text: str) -> str:
+    """Nur der neue Teil einer Mail: ab der Zitatzeile ("Am … schrieb …") und Zeilen mit ">" fallen weg."""
+    m = ZITAT_BEGINN.search(text or "")
+    neu = text[:m.start()] if m else (text or "")
+    return "\n".join(z for z in neu.splitlines() if not z.lstrip().startswith(">"))
+
+
+def mail_auswerten(nachricht: dict) -> dict:
+    koepfe = {h.get("name", "").lower(): h.get("value", "") for h in (nachricht.get("payload") or {}).get("headers", [])}
+    text = _mail_text(nachricht.get("payload") or {})[:20000] or nachricht.get("snippet", "")
+    return {"id": nachricht.get("id", ""), "thread": nachricht.get("threadId", ""), "betreff": koepfe.get("subject", "")[:200], "von": koepfe.get("from", "")[:200],
+            "text": text, "rundschreiben": bool(koepfe.get("list-unsubscribe") or koepfe.get("list-id")
+                                                  or koepfe.get("precedence", "").lower() in ("bulk", "list"))}
+
+
+def ausloeser_modus(k: dict, name: str, erlaubt: tuple) -> str:
+    wert = (k.get(name) or "aus").strip().lower()
+    return wert if wert in erlaubt else "aus"
+
+
+def ausloeser_agent(k: dict, defs: dict) -> str:
+    slug = (k.get("AUSLOESER_AGENT") or "").strip()
+    if slug in defs and "gmail" in (defs[slug].get("werkzeuge") or []):
+        return slug
+    return next((s for s in sorted(defs) if "gmail" in (defs[s].get("werkzeuge") or [])), "")
+
+
+def wache_lesen(pfad: str) -> dict:
+    schluessel = postfach_schluessel("ausloeser")
+    s, d = http_json("GET", f"http://{container_ip('agenten-postfach-1')}:8090/gmail/v1/users/me/{pfad}",
+                     kopf={"Authorization": f"Bearer {schluessel}"}, timeout=60)
+    if s != 200:
+        raise Fehler(f"Postfach-Wache antwortet mit {s} ({pfad.split('?')[0].split('/')[0]}).")
+    return d
+
+
+def weck_auftrag(mail_id: str, modus: str, stichwort: str) -> str:
+    teile = [f"Neue Mail im Postfach, Gmail-ID {mail_id}. Lies sie mit deinem Gmail-Werkzeug (nur diese eine Mail und ihren Thread)."]
+    if stichwort:
+        teile.append(f"Der Notfallfilter hat das Stichwort „{stichwort}“ gefunden, die Meldegruppe ist schon per Telegram "
+                     "informiert. Pruef, ob wirklich Gefahr fuer Menschen oder das Gebaeude besteht. Wenn ja, antworte mit einer "
+                     "Karte 🔴 DRINGEND und schreib unter Lage, was jetzt zu tun ist.")
+    if modus == "karte":
+        teile.append("Testbetrieb, bis der Eigentuemer umschaltet: keine Entwuerfe, nichts senden, keine Labels setzen.")
+    else:
+        teile.append("Bearbeite sie nach deinen Regeln. Antworten an Mieter legst du nur als Entwurf an, der Eigentuemer gibt frei.")
+    teile.append("Wenn der Eigentuemer entscheiden oder handeln muss, antworte genau mit einer Karte im gewohnten Format "
+                 "(🟡 ENTSCHEIDUNG [V-Vorgang] Titel, dann Lage:, Vorschlag:, Optionen: 1) … 2) …). Nenn Strasse, Lage und "
+                 "Nachnamen. Wenn nichts zu tun ist (Werbung, Rundschreiben, Bestaetigung, schon erledigt), antworte nur mit [SILENT].")
+    return " ".join(teile)
+
+
+def agent_wecken(slug: str, d: dict, mail_id: str, modus: str, stichwort: str) -> None:
+    """Einmaliger Hermes-Auftrag in etwa 10 Sekunden. Im Befehl steht nur die Gmail-ID, kein Mailinhalt."""
+    wann = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=10)).replace(microsecond=0).isoformat()
+    ziel = "telegram" if d.get("telegram") else "rocketchat"
+    p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "cron", "create", wann,
+             weck_auftrag(mail_id, modus, stichwort), "--name", f"postfach-{mail_id[:40]}", "--deliver", ziel,
+             "--repeat", "1"], check=False, still=True, timeout=120)
+    if p.returncode != 0:
+        raise Fehler(f"Weckauftrag fuer {slug} nicht angelegt: {(p.stderr or p.stdout).strip()[-200:]}")
+
+
+def notfall_melden(mail: dict, stichwort: str, agent_name: str) -> None:
+    text = (f"🔴 Notfall-Verdacht im Postfach: „{stichwort}“\n"
+            f"Betreff: {mail['betreff'] or '(ohne Betreff)'}\n"
+            f"Eingang: {jetzt():%H:%M} Uhr. Bitte jetzt in Gmail ansehen."
+            + (f" {agent_name} prueft parallel und legt eine Karte im Leitstand an." if agent_name else ""))
+    telegram_meldung(text)
+
+
+def ausloeser_lauf(k: dict, defs: dict) -> dict:
+    """Ein Durchgang. Gibt Zaehler zurueck (fuer Protokoll und Tests)."""
+    notfall = ausloeser_modus(k, "AUSLOESER_NOTFALL", ("aus", "schatten", "an"))
+    wecken = ausloeser_modus(k, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll"))
+    erg = {"neu": 0, "notfall": 0, "gemeldet": 0, "geweckt": 0, "fehler": 0, "erster_lauf": False}
+    if notfall == "aus" and wecken == "aus":
+        return erg
+    AUSLOESER_DIR.mkdir(parents=True, exist_ok=True)
+    datei = AUSLOESER_DIR / "zustand.json"
+    z = json.loads(datei.read_text()) if datei.exists() else {}
+    gesehen, offen, threads = z.get("gesehen") or {}, z.get("offen") or {}, z.get("notfall_threads") or {}
+    ids = [m["id"] for m in (wache_lesen("messages?q=in%3Ainbox%20newer_than%3A2d&maxResults=50").get("messages") or [])
+           if re.fullmatch(r"[A-Za-z0-9_-]{1,200}", m.get("id", ""))]
+    jetzt_s = time.time()
+    if not z:  # erster Lauf: Bestand merken, nichts melden
+        erg["erster_lauf"] = True
+        z = {"gesehen": {i: jetzt_s for i in ids}, "offen": {}, "start": jetzt_s}
+    else:
+        slug = ausloeser_agent(k, defs)
+        agent_name = defs.get(slug, {}).get("name", slug) if wecken in ("karte", "voll") else ""
+        extra = [w.strip() for w in k.get("AUSLOESER_STICHWORTE", "").split(",") if w.strip()]
+        neue = [i for i in reversed(ids) if i not in gesehen and i not in offen]  # aelteste zuerst
+        erg["neu"] = len(neue)
+        for i in neue:
+            offen[i] = {"versuche": 0, "notfall": None, "gemeldet": False, "geweckt": False}
+        for i, eintrag in list(offen.items()):
+            try:
+                if eintrag["notfall"] is None:
+                    mail = mail_auswerten(wache_lesen(f"messages/{i}?format=full"))
+                    stw = "" if mail["rundschreiben"] else \
+                        notfall_stichwort(f"{mail['betreff']}\n{ohne_zitat(mail['text'])}", extra)
+                    eintrag["notfall"] = stw
+                    eintrag["thread"] = mail["thread"]
+                    eintrag["_mail"] = mail
+                stw = eintrag["notfall"]
+                if stw:
+                    erg["notfall"] += 1
+                    if notfall == "an" and not eintrag["gemeldet"]:
+                        thr = eintrag.get("thread") or i
+                        if jetzt_s - float(threads.get(thr) or 0) < 86400:
+                            eintrag["gemeldet"] = True  # derselbe Fall wurde heute schon gemeldet
+                        else:
+                            mail = eintrag.get("_mail") or mail_auswerten(wache_lesen(f"messages/{i}?format=full"))
+                            notfall_melden(mail, stw, agent_name)
+                            eintrag["gemeldet"] = True
+                            threads[thr] = jetzt_s
+                            erg["gemeldet"] += 1
+                if wecken in ("karte", "voll") and slug and not eintrag["geweckt"] and erg["geweckt"] < AUSLOESER_MAX_WECKEN:
+                    agent_wecken(slug, defs[slug], i, wecken, stw)
+                    eintrag["geweckt"] = True
+                    erg["geweckt"] += 1
+                fertig = (not stw or notfall != "an" or eintrag["gemeldet"]) and \
+                         (wecken not in ("karte", "voll") or not slug or eintrag["geweckt"])
+                print(json.dumps({"ausloeser": i, "notfall": stw or "-", "notfall_modus": notfall, "wecken": wecken,
+                                  "fertig": fertig}, ensure_ascii=False), flush=True)
+            except (Fehler, OSError, ValueError, KeyError) as e:
+                eintrag["versuche"] += 1
+                erg["fehler"] += 1
+                fertig = eintrag["versuche"] >= AUSLOESER_VERSUCHE
+                print(json.dumps({"ausloeser": i, "fehler": str(e)[:200], "versuch": eintrag["versuche"]}, ensure_ascii=False), flush=True)
+                if fertig:
+                    logbuch("Ausloeser: Mail nach mehreren Versuchen aufgegeben", [f"Gmail-ID {i}", str(e)[:200]], "fehler")
+            eintrag.pop("_mail", None)
+            if fertig:
+                offen.pop(i, None)
+                gesehen[i] = jetzt_s
+        z["gesehen"], z["offen"] = gesehen, offen
+        z["notfall_threads"] = {t_: s_ for t_, s_ in threads.items() if jetzt_s - s_ < 86400}
+    z["gesehen"] = {i: t for i, t in z["gesehen"].items() if jetzt_s - t < 7 * 86400}
+    z["letzter_lauf"] = jetzt_s
+    tmp = datei.with_suffix(".tmp")
+    tmp.write_text(json.dumps(z))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, datei)
+    return erg
+
+
+def cmd_ausloeser(a):
+    import fcntl
+    AUSLOESER_DIR.mkdir(parents=True, exist_ok=True)
+    with open(AUSLOESER_DIR / ".sperre", "w") as sperre:
+        try:
+            fcntl.flock(sperre, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return  # voriger Lauf arbeitet noch
+        k = konfig()
+        if not geheim().get("GMAIL_REFRESH_TOKEN"):
+            return
+        erg = ausloeser_lauf(k, agenten_definitionen())
+        if erg["erster_lauf"] or erg["neu"] or erg["fehler"]:
+            print(json.dumps({"ausloeser_lauf": erg}), flush=True)
+
+
+def cmd_zeitplaene(a):
+    zeitplaene_einrichten()
+    info("Zeitplaene eingerichtet: " + ", ".join(ZEITPLAENE))
+
+
 # ---------------------------------------------------------------- Pruefung
 
 def _container_status() -> dict:
@@ -2196,6 +2431,19 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((GRUEN if s_ == 200 else ROT, "Postfach-Wache", f"HTTP {s_}"))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Postfach-Wache", str(e)[:120]))
+        k_ = konfig()
+        modi = (ausloeser_modus(k_, "AUSLOESER_NOTFALL", ("aus", "schatten", "an")),
+                ausloeser_modus(k_, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll")))
+        if modi != ("aus", "aus"):
+            try:
+                z_ = json.loads((AUSLOESER_DIR / "zustand.json").read_text())
+                alter = time.time() - float(z_.get("letzter_lauf") or 0)
+                haengt = [i for i, e in (z_.get("offen") or {}).items() if e.get("versuche", 0) >= 3]
+                stufe = ROT if alter > 900 else (GELB if haengt else GRUEN)
+                erg.append((stufe, "Ausloeser", f"Notfall {modi[0]}, Wecken {modi[1]}, letzter Lauf vor {int(alter // 60)} Min."
+                            + (f", {len(haengt)} Mail(s) mit Fehlern" if haengt else "")))
+            except (OSError, ValueError):
+                erg.append((ROT, "Ausloeser", "noch nie gelaufen (Zeitplan fehlt? doktor zeitplaene)"))
     if geheim().get("NAHAUS_REFRESH_TOKEN"):
         try:
             s_, g_ = http_json("GET", f"http://{container_ip('agenten-nahaus-1')}:8091/gesund?pruefen=1", timeout=60)
@@ -2906,7 +3154,7 @@ def sperre_zurueck(warten_s: int = 1800) -> None:
         git("checkout", "-q", "-f", "main", check=False)  # ein anderer Lauf kann auf einem Branch geendet haben
 
 
-OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen", "nahaus-werkzeuge"}
+OHNE_SPERRE = {"status", "zugangsdaten", "geheimnis-setzen", "nahaus-werkzeuge", "ausloeser"}
 
 
 def main():
@@ -2962,6 +3210,8 @@ def main():
     s = sub.add_parser("vorlage-uebernehmen")
     s.add_argument("--erzwingen", action="store_true")
     s.set_defaults(f=cmd_vorlage_uebernehmen)
+    sub.add_parser("ausloeser", help="neue Mails: Notfall melden, Agenten wecken (Zeitplan jede Minute)").set_defaults(f=cmd_ausloeser)
+    sub.add_parser("zeitplaene", help="systemd-Zeitplaene neu schreiben und aktivieren").set_defaults(f=cmd_zeitplaene)
     s = sub.add_parser("telegram-koppeln")
     s.add_argument("code")
     s.set_defaults(f=cmd_telegram_koppeln)

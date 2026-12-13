@@ -28,6 +28,7 @@ Umgebung:
   POSTFACH_ZUGAENGE        "mila:<schluessel>,vera:<schluessel>"   je Agent ein Schluessel
   POSTFACH_AGENT_PRAEFIXE  "mila:Mila/,vera:Vera/"  Label-Praefix je Agent (Standard: Name mit Grossbuchstaben)
   POSTFACH_EMPFAENGER      feste Adressen fuer neue Mails, mit Komma (Standard: keine)
+  POSTFACH_NUR_LESEN       Zugaenge, die nur lesen duerfen, mit Komma (z. B. "ausloeser" fuer den Doktor)
   POSTFACH_DMARC_PFLICHT   "ja" (Standard) oder "nein" (nur fuer Tests ohne Authentication-Results)
   POSTFACH_KARTEN          Ordner fuer die Entwurfskarten (Standard /karten), Entscheidungen in entscheidungen/
   POSTFACH_TAKT            Sekunden zwischen zwei Blicken auf neue Entscheidungen (Standard 5)
@@ -98,6 +99,10 @@ def _liste(name: str) -> dict:
 
 def zugaenge() -> dict:
     return {a: s for a, s in _liste("POSTFACH_ZUGAENGE").items() if len(s) >= 24}
+
+
+def nur_lesen() -> set:
+    return {x.strip() for x in os.environ.get("POSTFACH_NUR_LESEN", "").split(",") if x.strip()}
 
 
 def praefix(agent: str) -> str:
@@ -474,6 +479,8 @@ class Wache(BaseHTTPRequestHandler):
                 403, "nicht-erlaubt", f"Die Postfach-Wache erlaubt {self.command} {pfad[:80]} nicht. Agenten duerfen lesen, "
                                       "Entwuerfe anlegen und eigene Labels setzen, nie senden oder loeschen."))
         aktion, erlaubte_query = treffer
+        if self.command != "GET" and agent in nur_lesen():
+            return self._ablehnen(agent, aktion, Abgelehnt(403, "nur-lesen", "Dieser Zugang darf nur lesen."))
         ref = pfad.split("/")[1] if pfad.startswith("messages/") or pfad.startswith("drafts/") else ""
         try:
             params = urllib.parse.parse_qsl(teil.query, keep_blank_values=True, strict_parsing=bool(teil.query))

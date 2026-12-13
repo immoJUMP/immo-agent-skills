@@ -23,6 +23,7 @@ WACHE = REPO / "skills/agenten-doktor/installer/server/postfach/postfach-wache.p
 GMAIL = REPO / "skills/agenten-doktor/installer/server/werkzeuge/gmail"
 SCHLUESSEL = "vera-schluessel-0123456789abcdef"
 MILA = "mila-schluessel-0123456789abcdef"
+LESER = "ausloeser-schluessel-0123456789abc"
 GUT = "mx.google.com; dkim=pass header.i=@example.org; spf=pass; dmarc=pass (p=REJECT) header.from=example.org"
 SCHLECHT = "mx.google.com; spf=softfail; dmarc=fail (p=NONE) header.from=example.net"
 
@@ -114,7 +115,8 @@ class PostfachWacheTest(unittest.TestCase):
         env = dict(os.environ, GMAIL_API_BASIS=f"http://127.0.0.1:{gport}/gmail/v1",
                    GOOGLE_TOKEN_URL=f"http://127.0.0.1:{gport}/token", GMAIL_CLIENT_ID="id",
                    GMAIL_CLIENT_SECRET="geheim", GMAIL_REFRESH_TOKEN="refresh",
-                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA}", POSTFACH_PORT=str(cls.port),
+                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA},ausloeser:{LESER}", POSTFACH_NUR_LESEN="ausloeser",
+                   POSTFACH_PORT=str(cls.port),
                    POSTFACH_EMPFAENGER="inhaber@firma.example", POSTFACH_KARTEN=cls.karten)
         cls.proz = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(50):
@@ -173,6 +175,14 @@ class PostfachWacheTest(unittest.TestCase):
             self.assertEqual(s, 403, pfad)
             self.assertIn("postfachWache", json.dumps(d))
         self.assertEqual(self.anfrage("DELETE", "messages/m1")[0], 405)
+
+    def test_nur_lesen_schluessel(self):
+        """Der Ausloeser des Doktors liest neue Mails, darf aber weder entwerfen noch Labels setzen."""
+        self.assertEqual(self.anfrage("GET", "messages?q=in%3Ainbox&maxResults=5", schluessel=LESER)[0], 200)
+        self.assertEqual(self.anfrage("GET", "messages/m1?format=full", schluessel=LESER)[0], 200)
+        self.assertEqual(self.entwurf(schluessel=LESER)[0], 403)
+        self.assertEqual(self.anfrage("POST", "labels", {"name": "Ausloeser/x"}, schluessel=LESER)[0], 403)
+        self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_1"]}, schluessel=LESER)[0], 403)
 
     def test_ungueltige_laenge(self):
         self.assertEqual(self.anfrage("POST", "labels", roh=b"{}", laenge="-5")[0], 400)
