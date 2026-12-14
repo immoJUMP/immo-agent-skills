@@ -203,6 +203,7 @@ Compose-Profil `nahaus` startet, sobald `NAHAUS_REFRESH_TOKEN` in `geheim.env` s
 gmail suchen "<gmail-suchanfrage>" [--max 20]      # Liste: id, Datum, Absender, Betreff, Anhaenge
 gmail lesen <nachricht-id>                          # Kopf, Text (Klartext), Liste der Anhaenge
 gmail anhaenge <nachricht-id> <zielordner> [--nur-pdf]   # speichert Anhaenge, gibt Pfade aus
+gmail pdf-text <datei> [--seiten 2-5]               # Text eines PDF Seite fuer Seite (auch OCR-Ebene von Scans), meldet Seiten ohne Text
 gmail entwurf --an <adresse> --betreff "<betreff>" --text-datei <datei> [--antwort-auf <nachricht-id>]
                                                     # legt einen Entwurf an, gibt Entwurfs-id aus
 gmail entwuerfe [--max 20]                          # vorhandene Entwuerfe

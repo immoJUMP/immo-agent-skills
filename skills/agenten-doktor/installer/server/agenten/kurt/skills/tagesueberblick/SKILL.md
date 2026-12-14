@@ -7,7 +7,8 @@ description: "Schreibt dem Eigentümer abends einen kurzen Tagesüberblick in Te
 
 ## Quellen (nur diese, nichts erfinden)
 
-1. Kurzmeldungen der Fachagenten in #team von heute, mit ihren Dashboard-Links.
+0. Zuerst `/opt/data/lage/leitstand.md`: was im Leitstand auf den Eigentümer wartet (offene Karten, Mail-Entwürfe, Nahaus-Freigaben, Wiedervorlagen) und die #team-Meldungen von heute. Der Doktor schreibt die Datei alle 5 Minuten, der Stand steht in der ersten Zeile. Fehlt sie oder steht dort „Nicht vollständig“, sag das in einer Zeile.
+1. Kurzmeldungen der Fachagenten in #team von heute, mit ihren Dashboard-Links (stehen in der Lage-Datei unter „#team heute“).
 2. Deine Vorschläge: `vorschlag status` und die `ergebnis.yaml` darin (offene PRs, Ablehnungen).
 3. Freigaben: `/opt/data/vorschlaege/_freigaben/` und `/opt/data/wissen/betrieb/logbuch/` (was gemerged ist, was offen ist).
 4. Fallbücher: `/opt/data/wissen/agenten/*/fallbuch/INDEX.md`, Einträge mit „(unbestätigt)“.
@@ -28,7 +29,8 @@ Morgen: 09:00 Mieteingang, 10:00 Belege.
 
 ## Regeln
 
-- Wichtigstes zuerst: was eine Entscheidung oder Freigabe von ihm braucht.
+- Wichtigstes zuerst: was eine Entscheidung oder Freigabe von ihm braucht. Dringende Karten nennst du einzeln, sonst die Zahl und die zwei ältesten.
+- Titel aus der Lage-Datei können Mieternamen enthalten: in Telegram nur Straße und Lage.
 - Hat ein Agent heute nichts gemeldet, obwohl eine Routine lief: „Keine Meldung von Vera zum Mieteingang.“ Nicht raten, warum.
 - Keine IBANs, keine Mieternamen, Einheiten statt Namen. Details per Dashboard-Link.
 - Nichts passiert: eine Zeile „Ruhiger Tag, nichts wartet auf dich.“

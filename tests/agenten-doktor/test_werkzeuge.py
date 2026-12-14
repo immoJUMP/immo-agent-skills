@@ -657,6 +657,96 @@ class FakeDav(BaseHTTPRequestHandler):
         self._code(201 if neu else 204)
 
 
+def test_pdf(seiten, flate=True):
+    """Kleines PDF mit Type0-Schrift und ToUnicode (wie die Texterkennung von Scans) plus eine Bildseite ohne Text."""
+    import zlib
+    cmap = (b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange <0000> <FFFF> "
+            b"endcodespacerange\n2 beginbfrange\n<0020> <007E> <0020>\n<00C4> <00FC> <00C4>\nendbfrange\n"
+            b"1 beginbfchar\n<0100> <20AC>\nendbfchar\nendcmap\nend end")
+    objekte = {1: b"<< /Type /Catalog /Pages 2 0 R >>", 4: None, 5: None}
+    kids, nr = [], 10
+    for text in seiten:
+        if text is None:
+            inhalt = b"q 100 0 0 100 0 0 cm /Im0 Do Q"
+        else:
+            zeilen = []
+            for i, zeile in enumerate(text.split("\n")):
+                codes = "".join("%04X" % (0x100 if z == "€" else ord(z)) for z in zeile)
+                zeilen.append(b"BT /F1 12 Tf 1 0 0 1 50 %d Tm <%s> Tj ET" % (700 - 20 * i, codes.encode()))
+            inhalt = b"\n".join(zeilen)
+        roh = zlib.compress(inhalt) if flate else inhalt
+        filt = b" /Filter /FlateDecode" if flate else b""
+        objekte[nr + 1] = b"<< /Length %d%s >>\nstream\n" % (len(roh), filt) + roh + b"\nendstream"
+        objekte[nr] = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents %d 0 R >>" % (nr + 1)
+        kids.append(b"%d 0 R" % nr)
+        nr += 2
+    objekte[2] = b"<< /Type /Pages /Kids [%s] /Count %d /Resources << /Font << /F1 4 0 R >> >> >>" % (
+        b" ".join(kids), len(kids))
+    objekte[4] = b"<< /Type /Font /Subtype /Type0 /BaseFont /GlyphLessFont /Encoding /Identity-H /ToUnicode 5 0 R >>"
+    objekte[5] = b"<< /Length %d >>\nstream\n" % len(cmap) + cmap + b"\nendstream"
+    aus = b"%PDF-1.7\n"
+    for n in sorted(objekte):
+        aus += b"%d 0 obj\n" % n + objekte[n] + b"\nendobj\n"
+    return aus + b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+
+
+class PdfTextTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def pdf(self, seiten, name="scan.pdf", **kw):
+        pfad = os.path.join(self.tmp, name)
+        with open(pfad, "wb") as f:
+            f.write(test_pdf(seiten, **kw))
+        return pfad
+
+    def test_alle_seiten_mit_text(self):
+        seiten = [f"Seite {n}: Heizkosten Wohnung {n}\nBetrag {n},50 €" for n in range(1, 30)]
+        r = ausfuehren(GMAIL, "pdf-text", self.pdf(seiten))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("29 Seiten, gezeigt 1-29", r.stdout)
+        self.assertIn("=== Seite 29 von 29 ===", r.stdout)
+        self.assertIn("Seite 29: Heizkosten Wohnung 29\nBetrag 29,50 €", r.stdout)
+        self.assertIn("<<<PDFTEXT", r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("PDFTEXT>>>"))
+        self.assertNotIn("ohne Textebene", r.stdout)
+
+    def test_umlaute_und_bildseite(self):
+        r = ausfuehren(GMAIL, "pdf-text", self.pdf(["Kündigung Mängel Größe", None, "Übergabe"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Kündigung Mängel Größe", r.stdout)
+        self.assertIn("Übergabe", r.stdout)
+        self.assertIn("Seiten ohne Textebene (als Bild ansehen): 2", r.stdout)
+
+    def test_seitenbereich(self):
+        pfad = self.pdf([f"Blatt {n}" for n in range(1, 6)], flate=False)
+        r = ausfuehren(GMAIL, "pdf-text", pfad, "--seiten", "2-3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("gezeigt 2-3", r.stdout)
+        self.assertIn("Blatt 3", r.stdout)
+        self.assertNotIn("Blatt 4", r.stdout)
+        self.assertEqual(ausfuehren(GMAIL, "pdf-text", pfad, "--seiten", "9").returncode, 2)
+
+    def test_kein_pdf_und_verschluesselt(self):
+        kaputt = os.path.join(self.tmp, "x.pdf")
+        with open(kaputt, "wb") as f:
+            f.write(b"kein pdf")
+        r = ausfuehren(GMAIL, "pdf-text", kaputt)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("kein PDF", r.stderr)
+        with open(kaputt, "wb") as f:
+            f.write(b"%PDF-1.4\n1 0 obj << /Encrypt 2 0 R >> endobj")
+        r = ausfuehren(GMAIL, "pdf-text", kaputt)
+        self.assertIn("verschlüsselt", r.stderr)
+
+    def test_braucht_keine_google_anmeldung(self):
+        r = ausfuehren(GMAIL, "pdf-text", self.pdf(["Hallo"]), env={"GMAIL_REFRESH_TOKEN": ""})
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class VeroeffentlichenTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

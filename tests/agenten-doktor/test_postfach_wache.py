@@ -48,6 +48,8 @@ def raw(an="Mieter <mieter@example.org>", betreff="Re: Heizung", text="Guten Tag
 
 class FalschesGoogle(BaseHTTPRequestHandler):
     aufrufe = []
+    drossel = 0
+    verweigert = 0
     labels = [{"id": "INBOX", "name": "INBOX", "type": "system"},
               {"id": "Label_1", "name": "Vera/Beleg-abgelegt", "type": "user"},
               {"id": "Label_2", "name": "Privat", "type": "user"},
@@ -93,6 +95,17 @@ class FalschesGoogle(BaseHTTPRequestHandler):
                 {"id": "m5", "labelIds": ["INBOX"], "payload": {"headers": [
                     {"name": "From", "value": "Angeblicher Mieter <mieter@example.net>"},
                     {"name": "Authentication-Results", "value": SCHLECHT}]}}]})
+        if "/messages/drossel" in self.path:  # Google drosselt die ersten zwei Aufrufe
+            FalschesGoogle.drossel += 1
+            if FalschesGoogle.drossel <= 2:
+                return self._json(403, {"error": {"code": 403, "message": "Quota exceeded for quota metric "
+                                                  "'Total Query Cost' and limit 'Units per minute per user'",
+                                                  "errors": [{"reason": "rateLimitExceeded"}]}})
+            return self._json(200, {"id": "drossel", "threadId": "t1"})
+        if "/messages/verweigert" in self.path:  # fehlendes Recht: nie wiederholen
+            FalschesGoogle.verweigert += 1
+            return self._json(403, {"error": {"code": 403, "message": "Request had insufficient authentication scopes.",
+                                              "errors": [{"reason": "insufficientPermissions"}]}})
         if "/attachments/" in self.path:
             return self._json(200, {"size": 3, "data": "JVBE"})
         if "/messages/m1" in self.path:
@@ -118,7 +131,7 @@ class PostfachWacheTest(unittest.TestCase):
                    GOOGLE_TOKEN_URL=f"http://127.0.0.1:{gport}/token", GMAIL_CLIENT_ID="id",
                    GMAIL_CLIENT_SECRET="geheim", GMAIL_REFRESH_TOKEN="refresh",
                    POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA},ausloeser:{LESER}", POSTFACH_NUR_LESEN="ausloeser",
-                   POSTFACH_PORT=str(cls.port),
+                   POSTFACH_PORT=str(cls.port), POSTFACH_WARTEN_BASIS="0.05",
                    POSTFACH_EMPFAENGER="inhaber@firma.example", POSTFACH_KARTEN=cls.karten)
         cls.proz = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for _ in range(50):
@@ -154,6 +167,20 @@ class PostfachWacheTest(unittest.TestCase):
         if thread:
             nachricht["threadId"] = thread
         return self.anfrage("POST", "drafts", {"message": nachricht}, schluessel=schluessel)
+
+    # Drosselung durch Google
+    def test_drosselung_wird_wiederholt(self):
+        FalschesGoogle.drossel = 0
+        status, antwort = self.anfrage("GET", "messages/drossel")
+        self.assertEqual(status, 200)
+        self.assertEqual(antwort.get("id"), "drossel")
+        self.assertEqual(FalschesGoogle.drossel, 3)
+
+    def test_fehlendes_recht_nicht_wiederholt(self):
+        FalschesGoogle.verweigert = 0
+        status, _ = self.anfrage("GET", "messages/verweigert")
+        self.assertEqual(status, 403)
+        self.assertEqual(FalschesGoogle.verweigert, 1)
 
     # Grundregeln
     def test_ohne_schluessel_401(self):
@@ -293,3 +320,34 @@ class PostfachWacheTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EimerTest(unittest.TestCase):
+    """Glaettung ohne Server: Kosten je Aufruf und Wartezeit des Eimers."""
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("postfach_wache", WACHE)
+        cls.w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.w)
+
+    def test_kosten(self):
+        k = self.w.kosten
+        self.assertEqual(k("GET", "labels"), 1)
+        self.assertEqual(k("GET", "messages/abc"), 5)
+        self.assertEqual(k("POST", "drafts"), 10)
+        self.assertEqual(k("POST", "drafts/send"), 100)
+
+    def test_eimer_wartet_erst_ueber_dem_zufluss(self):
+        eimer = self.w.Eimer(100)
+        self.assertEqual(eimer.nehmen(100), 0.0)
+        warten = eimer.nehmen(25)
+        self.assertGreater(warten, 0.15)
+        self.assertLess(warten, 0.5)
+
+    def test_gedrosselt_erkennt_nur_kontingent(self):
+        g = self.w.gedrosselt
+        self.assertTrue(g(429, b""))
+        self.assertTrue(g(403, b'{"error":{"message":"Quota exceeded for quota metric"}}'))
+        self.assertFalse(g(403, b'{"error":{"errors":[{"reason":"insufficientPermissions"}]}}'))
+        self.assertFalse(g(500, b"Quota exceeded"))

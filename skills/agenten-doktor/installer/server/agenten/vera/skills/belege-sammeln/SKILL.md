@@ -13,7 +13,7 @@ description: "Sucht in Gmail Rechnungen und Belege (Versorger, Hausmeister, Vers
    Zusätzlich je bekanntem Absender aus `absender.md`: `from:<adresse> has:attachment -label:vera-beleg-abgelegt`. Für ein ganzes Jahr `after:2026/01/01 before:2027/01/01` statt `newer_than:30d`. Wiederholen, bis nichts Neues mehr kommt. (In der Gmail-Suche wird aus `Vera/Beleg-abgelegt` die Schreibweise `vera-beleg-abgelegt`.)
 3. Je Treffer `gmail lesen <id>`. Kein Beleg (Werbung, Newsletter): überspringen. Mahnung oder Zahlungsaufforderung an den Eigentümer: ablegen und in #verwaltung melden. Nie bezahlen.
 4. `gmail anhaenge <id> /opt/data/arbeit/belege/eingang --nur-pdf`
-5. Angaben bestimmen, aus dem PDF-Text (z. B. `pdftotext <datei> -`, falls vorhanden) oder dem Mailtext. Was nicht sicher dasteht, bleibt leer:
+5. Angaben bestimmen, aus dem PDF-Text (`gmail pdf-text <datei>`, alle Seiten) oder dem Mailtext. Was nicht sicher dasteht, bleibt leer:
    - `datum`: Rechnungsdatum JJJJ-MM-TT, sonst Maildatum.
    - `absender`: kurz, klein, ohne Rechtsform, Bindestriche statt Leerzeichen (`stadtwerke-musterstadt`).
    - `betrag`: Gesamtbetrag brutto, Gutschrift negativ.

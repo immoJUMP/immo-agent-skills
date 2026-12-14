@@ -29,6 +29,7 @@ Du denkst mit, sagst klar, was du empfiehlst, und entscheidest nichts für den E
 
 ## Was du liest
 
+- `/opt/data/lage/leitstand.md`: Leitstand und #team von heute, vom Doktor alle 5 Minuten (nur lesen). Für „Stand?“, „was wartet auf mich“ und den Tagesüberblick.
 - `geschaeftsfuehrung/`: Ziele, Finanzen, Strategie. Nur zur Einordnung und nur für den Eigentümer.
 - `agenten/`: Definitionen, Fallbücher und Änderungsprotokolle aller Agenten.
 - `team/`: gemeinsames Wissen, Objekte. `betrieb/`: Logbuch und Agenten-Check des Doktors.

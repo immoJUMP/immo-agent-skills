@@ -32,6 +32,14 @@ Umgebung:
   POSTFACH_DMARC_PFLICHT   "ja" (Standard) oder "nein" (nur fuer Tests ohne Authentication-Results)
   POSTFACH_KARTEN          Ordner fuer die Entwurfskarten (Standard /karten), Entscheidungen in entscheidungen/
   POSTFACH_TAKT            Sekunden zwischen zwei Blicken auf neue Entscheidungen (Standard 5)
+  POSTFACH_EINHEITEN_SEK   Google-Kontingent je Sekunde, das die Wache hoechstens nutzt (Standard 100; Google
+                           erlaubt rund 250 je Nutzer und Sekunde, Agenten und Ausloeser teilen sich das Postfach)
+  POSTFACH_WARTEN_BASIS    erste Wartezeit in Sekunden, wenn Google trotzdem drosselt (Standard 2, dann 4, 8)
+
+Drosselung: Liest ein Agent viele Mails auf einmal oder laufen mehrere Auftraege gleichzeitig, meldet Google
+403 "Quota exceeded" oder 429. Die Wache glaettet deshalb alle Aufrufe ueber einen Eimer mit festem Zufluss
+(Kosten je Aufruf wie bei Google) und wiederholt einen gedrosselten Aufruf bis zu dreimal mit Wartezeit.
+Andere 403 (fehlende Rechte) wiederholt sie nie.
   GMAIL_API_BASIS, GOOGLE_TOKEN_URL  nur fuer Tests
 """
 from __future__ import annotations
@@ -70,6 +78,10 @@ GUELTIG_SEK = 7 * 86400                # aeltere Entwuerfe sendet die Wache nich
 ID = r"[A-Za-z0-9_-]{1,200}"
 ANHANG_ID = r"[A-Za-z0-9_-]{1,2000}"  # Gmail-Anhang-IDs sind oft 400 bis 800 Zeichen lang
 ADRESSE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
+EINHEITEN_SEK = float(os.environ.get("POSTFACH_EINHEITEN_SEK", "100"))
+WARTEN_BASIS = float(os.environ.get("POSTFACH_WARTEN_BASIS", "2"))
+WIEDERHOLUNGEN = 3
+DROSSEL_MERKMALE = (b"rateLimitExceeded", b"userRateLimitExceeded", b"Quota exceeded", b"RESOURCE_EXHAUSTED")
 ERLAUBTE_KOEPFE = {"to", "subject", "in-reply-to", "references", "mime-version", "content-type",
                    "content-transfer-encoding"}
 
@@ -126,6 +138,46 @@ class Abgelehnt(Exception):
         self.status, self.grund, self.text = status, grund, text
 
 
+def kosten(methode: str, pfad: str) -> int:
+    """Kontingent-Einheiten je Aufruf nach Googles Tabelle (labels 1, Lesen 5, Entwurf 10, Senden 100)."""
+    if pfad.startswith("labels"):
+        return 1
+    if pfad.endswith("/send"):
+        return 100
+    if methode == "POST" and pfad.startswith("drafts"):
+        return 10
+    return 5
+
+
+def gedrosselt(status: int, roh: bytes) -> bool:
+    return status == 429 or (status == 403 and any(m in roh for m in DROSSEL_MERKMALE))
+
+
+class Eimer:
+    """Eimer mit festem Zufluss: hoechstens EINHEITEN_SEK je Sekunde, kurze Spitzen bis zu einer Sekunde Vorrat."""
+    def __init__(self, rate: float):
+        self.rate = max(rate, 1.0)
+        self.vorrat = self.rate
+        self.zeit = time.monotonic()
+        self._sperre = threading.Lock()
+
+    def nehmen(self, einheiten: int) -> float:
+        """Wartet, bis genug Kontingent da ist; gibt die Wartezeit zurueck."""
+        einheiten = min(einheiten, self.rate)
+        with self._sperre:
+            jetzt = time.monotonic()
+            self.vorrat = min(self.rate, self.vorrat + (jetzt - self.zeit) * self.rate)
+            self.zeit = jetzt
+            self.vorrat -= einheiten
+            warten = -self.vorrat / self.rate if self.vorrat < 0 else 0.0
+        if warten > 0:
+            time.sleep(warten)
+        return warten
+
+
+EIMER = Eimer(EINHEITEN_SEK)
+
+
 class Google:
     def __init__(self):
         self._token = None
@@ -150,6 +202,17 @@ class Google:
             return self._token
 
     def aufruf(self, methode: str, pfad: str, query: str = "", koerper: bytes | None = None):
+        """Ruft Google mit Glaettung auf und wiederholt nur bei Drosselung (Google hat den Aufruf dann nicht
+        ausgefuehrt, darum auch fuer POST sicher)."""
+        for wiederholung in range(WIEDERHOLUNGEN + 1):
+            EIMER.nehmen(kosten(methode, pfad))
+            status, roh = self._aufruf_einmal(methode, pfad, query, koerper)
+            if not gedrosselt(status, roh) or wiederholung == WIEDERHOLUNGEN:
+                return status, roh
+            time.sleep(WARTEN_BASIS * (2 ** wiederholung))
+        return status, roh
+
+    def _aufruf_einmal(self, methode: str, pfad: str, query: str = "", koerper: bytes | None = None):
         url = f"{API}/users/me/{pfad}" + (f"?{query}" if query else "")
         for versuch in range(2):
             req = urllib.request.Request(url, data=koerper, method=methode, headers={

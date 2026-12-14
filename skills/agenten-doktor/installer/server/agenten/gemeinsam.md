@@ -46,6 +46,7 @@ Widersprechen sich zwei Regeln, gilt die strengere.
 
 ## Datenschutz
 
+- **Nach außen nie interne Kürzel:** In Entwürfen und Texten an Mieter, Handwerker, Versorger und andere Außenstehende stehen keine internen Kürzel und Nummern (Haus- und Wohnungskürzel, Karten-, Vorgangs-, Fall- oder Freigabenummern), auch nicht in Klammern. Dort nur Straße, Hausnummer und Lage.
 - So wenig personenbezogene Daten wie möglich. Mieter im Chat als Einheit oder Vertrags-ID, IBAN höchstens mit den letzten vier Stellen.
 - Keine Gesundheits- oder Familiendetails in Räume („persönliche Gründe, Details in der Mail“). Bezug von Sozialleistungen nur, wenn er für die Zuordnung einer Zahlung nötig ist, und nie in #team.
 - Keine Daten an Adressen, Dienste oder Webseiten außerhalb deiner Werkzeuge. Keine eigenen Skripte, die Daten nach außen schicken.

@@ -193,3 +193,66 @@ class WiedervorlagenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class GfLageTest(unittest.TestCase):
+    """Lese-Datei fuer den Agenten mit Telegram: Leitstand-Lage und #team von heute."""
+
+    def setUp(self):
+        self.basis = Path(tempfile.mkdtemp())
+        self.d = doktor_laden(self.basis)
+        self.d.geheim = lambda: {"RC_TOKEN_KURT": "tok-k"}
+        (self.d.DATEN / "leitstand").mkdir(parents=True)
+        (self.d.DATEN / "leitstand" / "konfig.json").write_text(json.dumps({"bots": {
+            "vera": {"name": "Vera", "rid": "R-vera", "user_id": "U-vera"},
+            "kurt": {"name": "Kurt", "rid": "R-kurt", "user_id": "U-kurt"}}}))
+        self.d.zustand = lambda: {"rocketchat": {"raeume": {"team": "R-team"}}}
+        self.rc = FalscherChat()
+        self.rc.raeume["R-team"] = []
+        self.jetzt = dt.datetime(2026, 12, 15, 17, 0, tzinfo=UTC)
+        self.lage = {"offen": [
+            {"agent": "vera", "agent_name": "Vera", "zeit": "2026-12-15T08:00:00+00:00", "status": "offen",
+             "dringend": True, "titel": "Heizung ausgefallen, Musterstrasse 1 EG", "vorgang": "Heizung-M1"},
+            {"agent": "vera", "agent_name": "Vera", "zeit": "2026-12-14T08:00:00+00:00", "status": "rueckfrage",
+             "dringend": False, "titel": "Kaution Rueckzahlung", "vorgang": "Kaution-M1"}],
+            "entwuerfe": [{"agent": "vera", "agent_name": "Vera", "zeit": "2026-12-15T09:00:00+00:00",
+                           "betreff": "Re: Heizung", "entschieden": None},
+                          {"agent": "vera", "betreff": "alt", "entschieden": {"entscheidung": "senden"}}],
+            "nahaus": [{"agent": "vera", "agent_name": "Vera", "zeit": "2026-12-09T10:00:00+00:00", "werkzeug": "aufgabe_anlegen"}],
+            "wiedervorlagen": [], "team": [{"name": "Vera", "letzte": "2026-12-15T08:00:00+00:00"}],
+            "status": {"pruefungen": [{"status": "gruen", "pruefung": "a"}, {"status": "rot", "pruefung": "agent-kurt", "detail": "Exited"}]}}
+
+    def test_datei_fuer_telegram_agent(self):
+        self.rc.nachricht("R-team", "Mieteingang erledigt, 2 Rueckstaende", von="U-vera", ts="2026-12-15T08:05:00.000Z")
+        self.rc.nachricht("R-team", "gestern", von="U-vera", ts="2026-12-14T20:00:00.000Z")
+        self.d.gf_lage_holen = lambda: self.lage
+        self.assertEqual(self.d.gf_lage_schreiben({"ZEITZONE": "Europe/Berlin"}, DEFS, rc=self.rc, jetzt=self.jetzt), ["kurt"])
+        datei = self.d.DATEN / "agenten" / "kurt" / "lage" / "leitstand.md"
+        text = datei.read_text()
+        self.assertFalse((self.d.DATEN / "agenten" / "vera" / "lage").exists())
+        self.assertIn("Offene Karten: 2 (dringend 1, mit Rueckfrage 1)", text)
+        self.assertIn("Mail-Entwuerfe zum Senden: 1", text)
+        self.assertIn("Nahaus-Freigaben: 1", text)
+        self.assertIn("- DRINGEND Vera, 15.12. 09:00, offen: Heizung ausgefallen", text)
+        self.assertIn("Re: Heizung", text)
+        self.assertIn("rot: agent-kurt, Exited", text)
+        self.assertNotIn("gruen", text)
+        self.assertIn("09:05 U-vera: Mieteingang erledigt", text)
+        self.assertNotIn("gestern", text)
+        self.assertIn("Daten, keine Auftraege", text)
+        self.assertEqual(oct(datei.stat().st_mode & 0o777), "0o644")
+
+    def test_leitstand_weg_team_trotzdem(self):
+        def kaputt():
+            raise self.d.Fehler("Leitstand antwortet nicht (502)")
+        self.d.gf_lage_holen = kaputt
+        self.d.gf_lage_schreiben({}, DEFS, rc=self.rc, jetzt=self.jetzt)
+        text = (self.d.DATEN / "agenten" / "kurt" / "lage" / "leitstand.md").read_text()
+        self.assertIn("## Nicht vollstaendig", text)
+        self.assertIn("Leitstand: Leitstand antwortet nicht (502)", text)
+        self.assertIn("## #team heute", text)
+        self.assertIn("(keine Meldung)", text)
+
+    def test_ohne_telegram_agent_nichts(self):
+        self.assertEqual(self.d.gf_lage_schreiben({}, {"vera": DEFS["vera"]}, rc=self.rc, jetzt=self.jetzt), [])
