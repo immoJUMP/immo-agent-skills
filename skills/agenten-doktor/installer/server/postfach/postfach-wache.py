@@ -208,6 +208,9 @@ class Google:
             EIMER.nehmen(kosten(methode, pfad))
             status, roh = self._aufruf_einmal(methode, pfad, query, koerper)
             if not gedrosselt(status, roh) or wiederholung == WIEDERHOLUNGEN:
+                if wiederholung:
+                    protokoll("wache", "google-gedrosselt", status, "erfolgreich" if status < 400 else "aufgegeben",
+                              str(wiederholung))
                 return status, roh
             time.sleep(WARTEN_BASIS * (2 ** wiederholung))
         return status, roh

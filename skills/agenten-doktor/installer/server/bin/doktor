@@ -2857,7 +2857,7 @@ def cmd_sicherung_pruefen(a):
 # darum alle 5 Minuten eine Lese-Datei: was im Leitstand auf den Eigentuemer wartet und die #team-Meldungen von heute.
 # Sie liegt nur auf dem Server (nie im Wissens-Repo) und ist im Container schreibgeschuetzt unter /opt/data/lage/.
 
-GF_LAGE_KARTEN = 30
+GF_LAGE_KARTEN = 80
 GF_LAGE_TEAM = 40
 GF_LAGE_TEXT = 300
 
