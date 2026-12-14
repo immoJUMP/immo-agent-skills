@@ -181,7 +181,8 @@ class WiedervorlagenTest(unittest.TestCase):
         erg = self.lauf(dt.datetime(2026, 12, 20, 9, 5, tzinfo=UTC))
         self.assertEqual(erg["vorgelegt"], 1)
         self.assertEqual(self.rc.gepostet[0][2], "U-kurt")  # Karte im Namen des Agenten, sonst zeigt der Leitstand sie nicht
-        self.assertEqual(self.weckrufe[0][self.weckrufe[0].index("--deliver") + 1], "telegram")
+        # Kurt hat Telegram, aber hier keinen Bot-Token: Antwort in seinen Raum statt ins Leere
+        self.assertEqual(self.weckrufe[0][self.weckrufe[0].index("--deliver") + 1], "rocketchat")
 
     def test_aus_schalter(self):
         self.k["WIEDERVORLAGEN"] = "aus"
