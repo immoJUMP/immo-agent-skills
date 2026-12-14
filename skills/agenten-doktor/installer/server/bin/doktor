@@ -2129,12 +2129,21 @@ def cmd_abgleich(a):
 #   AUSLOESER_AGENT    Slug des Agenten, der geweckt wird (Standard: erster Agent mit gmail)
 #   AUSLOESER_STICHWORTE  weitere Notfall-Stichworte, mit Komma
 # Ins Protokoll kommen nur Gmail-IDs und Stichworte, nie Absender, Betreff oder Text.
+#
+# Ein Vorgang je Mailverlauf: Jeder Weckauftrag ist ein frischer Lauf ohne Gedaechtnis, der Agent wuerde fuer die
+# zweite Mail desselben Verlaufs eine neue Vorgangsnummer erfinden und der Leitstand zwei Karten zeigen. Deshalb
+# liest der Ausloeser vor jedem Wecken die bisherigen Antworten des Agenten (Hermes-Cron-Ausgabe), merkt sich je
+# Gmail-Thread die erste Vorgangsnummer und gibt sie bei jeder weiteren Mail dieses Verlaufs fest vor. Weicht der
+# Agent trotzdem ab, steht die neue Nummer als Alias in daten/leitstand/vorgang-alias.json und der Leitstand fasst beide Karten
+# zusammen.
 
 AUSLOESER_DIR = DATEN / "ausloeser"
 AUSLOESER_MAX_WECKEN = 5          # je Lauf, der Rest folgt eine Minute spaeter
 # Alle eingehenden Mails, nicht nur der Posteingang: alte Agenten und Filter archivieren schnell (z. B. Postscan-Mails).
 AUSLOESER_SUCHE = "newer_than:2d -in:sent -in:draft -in:chats"
 AUSLOESER_VERSUCHE = 10           # Telegram-Versuche je Notfall-Mail
+VERLAUF_TAGE = 30                 # so lange gilt die Vorgangsnummer eines Mailverlaufs
+VORGANG_KOPF_RE = re.compile(r"^\s*(?:🔴|🟡)\s*\**\s*(?:DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]")
 NOTFALL_MUSTER = [
     ("Wasserschaden", r"wasserschaden"), ("Rohrbruch", r"rohrbruch"), ("Überschwemmung", r"[üu]e?berschwemm|[üu]e?berflut"),
     ("Wasser läuft", r"wasser\s+(l[äa]e?uft|tropft|steht|kommt\s+(aus|durch|von))"),
@@ -2216,8 +2225,12 @@ def wache_lesen(pfad: str) -> dict:
     return d
 
 
-def weck_auftrag(mail_id: str, modus: str, stichwort: str) -> str:
+def weck_auftrag(mail_id: str, modus: str, stichwort: str, vorgang: str = "") -> str:
     teile = [f"Neue Mail im Postfach, Gmail-ID {mail_id}. Lies sie mit deinem Gmail-Werkzeug (nur diese eine Mail und ihren Thread)."]
+    if vorgang:
+        teile.append(f"Zu diesem Mailverlauf gibt es schon den Vorgang [V-{vorgang}]. Schreibst du eine Karte, nimm genau "
+                     "diese Vorgangsnummer, keine neue: ein Vorgang, eine Karte. Ist alles schon in der bisherigen Karte "
+                     "enthalten, antworte nur mit [SILENT].")
     if stichwort:
         teile.append(f"Der Notfallfilter hat das Stichwort „{stichwort}“ gefunden, die Meldegruppe ist schon per Telegram "
                      "informiert. Pruef, ob wirklich Gefahr fuer Menschen oder das Gebaeude besteht. Wenn ja, antworte mit einer "
@@ -2232,12 +2245,12 @@ def weck_auftrag(mail_id: str, modus: str, stichwort: str) -> str:
     return " ".join(teile)
 
 
-def agent_wecken(slug: str, d: dict, mail_id: str, modus: str, stichwort: str) -> None:
+def agent_wecken(slug: str, d: dict, mail_id: str, modus: str, stichwort: str, vorgang: str = "") -> None:
     """Einmaliger Hermes-Auftrag in etwa 10 Sekunden. Im Befehl steht nur die Gmail-ID, kein Mailinhalt."""
     wann = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=10)).replace(microsecond=0).isoformat()
     ziel = "telegram" if d.get("telegram") else "rocketchat"
     p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "cron", "create", wann,
-             weck_auftrag(mail_id, modus, stichwort), "--name", f"postfach-{mail_id[:40]}", "--deliver", ziel,
+             weck_auftrag(mail_id, modus, stichwort, vorgang), "--name", f"postfach-{mail_id[:40]}", "--deliver", ziel,
              "--repeat", "1"], check=False, still=True, timeout=120)
     if p.returncode != 0:
         raise Fehler(f"Weckauftrag fuer {slug} nicht angelegt: {(p.stderr or p.stdout).strip()[-200:]}")
@@ -2251,28 +2264,113 @@ def notfall_melden(mail: dict, stichwort: str, agent_name: str) -> None:
     telegram_meldung(text)
 
 
+def vorgang_schluessel(vorgang: str) -> str:
+    """Wie der Leitstand Vorgaenge vergleicht: ohne Leerraum, klein."""
+    return re.sub(r"\s+", "", (vorgang or "").lower())
+
+
+
+def cron_antwort_lesen(datei: Path) -> tuple:
+    """(Gmail-ID, Vorgang) aus der Hermes-Ausgabe eines Weckauftrags. Vorgang leer bei [SILENT] oder ohne Karte."""
+    t = datei.read_text(encoding="utf-8", errors="replace")
+    m = re.match(r"# Cron Job: postfach-([A-Za-z0-9_-]{1,40})\s*\n", t)
+    if not m:
+        return "", ""
+    antwort = t.partition("\n## Response\n")[2]
+    for zeile in antwort.splitlines():
+        km = VORGANG_KOPF_RE.match(zeile)
+        if km:
+            return m.group(1), km.group(1).strip()
+    return m.group(1), ""
+
+
+def vorgang_alias_schreiben(alias: dict) -> None:
+    if not (DATEN / "leitstand").is_dir():
+        return
+    ziel = DATEN / "leitstand" / "vorgang-alias.json"
+    sicher_schreiben(ziel, json.dumps({"stand": jetzt().isoformat(), "alias": alias}, ensure_ascii=False))
+    try:
+        besitz_setzen(ziel, 65534)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def vorgaenge_lernen(z: dict, slug: str, thread_von) -> dict:
+    """Liest neue Antworten des Agenten auf Weckauftraege und merkt sich je Mailverlauf die erste Vorgangsnummer.
+
+    Weicht eine spaetere Karte im selben Verlauf ab, wird ihre Nummer ein Alias der ersten (Leitstand fasst zusammen).
+    Gibt Zaehler zurueck. thread_von(gmail_id) liefert den Gmail-Thread oder "".
+    """
+    erg = {"gelernt": 0, "alias": 0}
+    ordner = agent_pfade(slug)["hermes"] / "cron" / "output" if slug else None
+    if not ordner or not ordner.is_dir():
+        return erg
+    verlauf, alias, gelernt = z.setdefault("verlauf", {}), z.setdefault("alias", {}), z.setdefault("gelernt", {})
+    jetzt_s = time.time()
+    dateien = [f for f in ordner.glob("*/*.md") if jetzt_s - f.stat().st_mtime < 7 * 86400]
+    for f in sorted(dateien, key=lambda x: x.name):  # Dateiname = Laufzeit, aelteste zuerst
+        name = f"{f.parent.name}/{f.name}"
+        if name in gelernt:
+            continue
+        try:
+            mail_id, vorgang = cron_antwort_lesen(f)
+            thread = thread_von(mail_id) if (mail_id and vorgang) else ""
+        except (OSError, Fehler, ValueError, KeyError):
+            fehl = z.setdefault("lern_fehler", {})
+            fehl[name] = fehl.get(name, 0) + 1
+            if fehl[name] < 3:
+                continue  # naechster Lauf versucht es wieder, hoechstens dreimal (geloeschte Mail)
+            mail_id, vorgang, thread = "", "", ""
+        z.get("lern_fehler", {}).pop(name, None)
+        gelernt[name] = jetzt_s
+        if not thread:
+            continue
+        bisher = verlauf.get(thread)
+        if not bisher:
+            verlauf[thread] = {"vorgang": vorgang, "agent": slug, "zeit": jetzt_s}
+            erg["gelernt"] += 1
+            continue
+        bisher["zeit"] = jetzt_s
+        neu, haupt = vorgang_schluessel(vorgang), vorgang_schluessel(bisher["vorgang"])
+        if neu != haupt and neu not in alias and alias.get(haupt) != neu:
+            alias[neu] = bisher["vorgang"]
+            erg["alias"] += 1
+    z["verlauf"] = {t_: v for t_, v in verlauf.items() if jetzt_s - v.get("zeit", 0) < VERLAUF_TAGE * 86400}
+    z["gelernt"] = {n: s for n, s in gelernt.items() if jetzt_s - s < 8 * 86400}
+    if erg["alias"]:
+        vorgang_alias_schreiben(alias)
+    return erg
+
+
 def ausloeser_lauf(k: dict, defs: dict) -> dict:
     """Ein Durchgang. Gibt Zaehler zurueck (fuer Protokoll und Tests)."""
     notfall = ausloeser_modus(k, "AUSLOESER_NOTFALL", ("aus", "schatten", "an"))
     wecken = ausloeser_modus(k, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll"))
-    erg = {"neu": 0, "notfall": 0, "gemeldet": 0, "geweckt": 0, "fehler": 0, "erster_lauf": False}
+    erg = {"neu": 0, "notfall": 0, "gemeldet": 0, "geweckt": 0, "fehler": 0, "erster_lauf": False, "gelernt": 0, "alias": 0}
     if notfall == "aus" and wecken == "aus":
         return erg
     AUSLOESER_DIR.mkdir(parents=True, exist_ok=True)
     datei = AUSLOESER_DIR / "zustand.json"
     z = json.loads(datei.read_text()) if datei.exists() else {}
     gesehen, offen, threads = z.get("gesehen") or {}, z.get("offen") or {}, z.get("notfall_threads") or {}
+    mail_thread = z.get("mail_thread") or {}
     ids = [m["id"] for m in (wache_lesen("messages?q=" + urllib.parse.quote(AUSLOESER_SUCHE) + "&maxResults=50").get("messages") or [])
            if re.fullmatch(r"[A-Za-z0-9_-]{1,200}", m.get("id", ""))]
     jetzt_s = time.time()
     if not z or z.get("suche") != AUSLOESER_SUCHE:  # erster Lauf oder neue Suche: Bestand merken, nichts melden
         erg["erster_lauf"] = True
-        z = {"gesehen": {**gesehen, **{i: jetzt_s for i in ids}}, "offen": offen, "start": z.get("start", jetzt_s),
+        z = {**z, "gesehen": {**gesehen, **{i: jetzt_s for i in ids}}, "offen": offen, "start": z.get("start", jetzt_s),
              "notfall_threads": threads, "suche": AUSLOESER_SUCHE}
     else:
         slug = ausloeser_agent(k, defs)
         agent_name = defs.get(slug, {}).get("name", slug) if wecken in ("karte", "voll") else ""
         extra = [w.strip() for w in k.get("AUSLOESER_STICHWORTE", "").split(",") if w.strip()]
+        if wecken in ("karte", "voll") and slug:  # erst lernen, dann wecken: Folgemails bekommen die Nummer vorgegeben
+            def thread_von(mid):
+                if mid in mail_thread:
+                    return mail_thread[mid]
+                return (wache_lesen(f"messages/{mid}?format=metadata") or {}).get("threadId", "")
+            erg.update(vorgaenge_lernen(z, slug, thread_von))
         neue = [i for i in reversed(ids) if i not in gesehen and i not in offen]  # aelteste zuerst
         erg["neu"] = len(neue)
         for i in neue:
@@ -2286,6 +2384,8 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
                     eintrag["notfall"] = stw
                     eintrag["thread"] = mail["thread"]
                     eintrag["_mail"] = mail
+                    if mail["thread"]:
+                        mail_thread[i] = mail["thread"]
                 stw = eintrag["notfall"]
                 if stw:
                     erg["notfall"] += 1
@@ -2300,7 +2400,9 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
                             threads[thr] = jetzt_s
                             erg["gemeldet"] += 1
                 if wecken in ("karte", "voll") and slug and not eintrag["geweckt"] and erg["geweckt"] < AUSLOESER_MAX_WECKEN:
-                    agent_wecken(slug, defs[slug], i, wecken, stw)
+                    thr = eintrag.get("thread") or ""
+                    vorgabe = (z.get("verlauf") or {}).get(thr, {}).get("vorgang", "") if thr else ""
+                    agent_wecken(slug, defs[slug], i, wecken, stw, vorgabe)
                     eintrag["geweckt"] = True
                     erg["geweckt"] += 1
                 fertig = (not stw or notfall != "an" or eintrag["gemeldet"]) and \
@@ -2320,6 +2422,7 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
                 gesehen[i] = jetzt_s
         z["gesehen"], z["offen"] = gesehen, offen
         z["notfall_threads"] = {t_: s_ for t_, s_ in threads.items() if jetzt_s - s_ < 86400}
+        z["mail_thread"] = {m_: t_ for m_, t_ in mail_thread.items() if m_ in gesehen or m_ in offen}
     z["gesehen"] = {i: t for i, t in z["gesehen"].items() if jetzt_s - t < 7 * 86400}
     z["letzter_lauf"] = jetzt_s
     tmp = datei.with_suffix(".tmp")
@@ -2341,7 +2444,7 @@ def cmd_ausloeser(a):
         if not geheim().get("GMAIL_REFRESH_TOKEN"):
             return
         erg = ausloeser_lauf(k, agenten_definitionen())
-        if erg["erster_lauf"] or erg["neu"] or erg["fehler"]:
+        if erg["erster_lauf"] or erg["neu"] or erg["fehler"] or erg["alias"]:
             print(json.dumps({"ausloeser_lauf": erg}), flush=True)
 
 

@@ -229,10 +229,12 @@ def lage_bauen() -> dict:
         except RuntimeError:
             continue
         thread_auswerten(k, sorted(d.get("messages") or [], key=lambda n: zeit(n.get("ts")) or datetime.min.replace(tzinfo=timezone.utc)), bot_ids)
-    # Dubletten: gleicher Vorgang = eine Karte, die neueste fuehrt
+    # Dubletten: gleicher Vorgang = eine Karte, die neueste fuehrt. Aliase schreibt der Doktor (Ausloeser), wenn ein
+    # Agent im selben Mailverlauf eine zweite Vorgangsnummer vergeben hat.
+    alias = vorgang_alias()
     gruppen: dict = {}
     for k in sorted(karten, key=lambda x: x["zeit"], reverse=True):
-        schluessel = re.sub(r"\s+", "", k["vorgang"].lower())
+        schluessel = vorgang_kanonisch(k["vorgang"], alias)
         if schluessel in gruppen:
             haupt = gruppen[schluessel]
             haupt["fruehere"].append({"id": k["id"], "zeit": k["zeit"], "titel": k["titel"]})
@@ -258,6 +260,28 @@ def lage_bauen() -> dict:
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
             "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
+
+
+def vorgang_alias() -> dict:
+    """daten/leitstand/vorgang-alias.json: {"alias": {vorgang_klein_ohne_leerraum: kanonischer_vorgang}}."""
+    try:
+        roh = json.loads((DATEN / "vorgang-alias.json").read_text(encoding="utf-8")).get("alias") or {}
+        if not isinstance(roh, dict):
+            return {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {re.sub(r"\s+", "", str(a).lower()): str(z) for a, z in roh.items()}
+
+
+def vorgang_kanonisch(vorgang: str, alias: dict) -> str:
+    s = re.sub(r"\s+", "", (vorgang or "").lower())
+    weg = [s]
+    while s in alias:  # Ketten aufloesen
+        s = re.sub(r"\s+", "", alias[s].lower())
+        if s in weg:  # Kreis: alle Glieder bekommen denselben Schluessel
+            return min(weg[weg.index(s):])
+        weg.append(s)
+    return s
 
 
 def entwuerfe_lesen(bots: dict) -> list:

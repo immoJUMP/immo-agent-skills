@@ -219,6 +219,59 @@ class AusloeserTest(unittest.TestCase):
         self.postfach["a2"] = mail("a2", "Scan: Brief vom Versorger", "Neuer Brief eingegangen")
         self.assertEqual(self.lauf()["geweckt"], 1)
 
+    def antwort_ablegen(self, job, lauf, mail_id, antwort):
+        """Hermes-Ausgabe eines Weckauftrags, wie sie unter cron/output/<job>/<zeit>.md liegt."""
+        ordner = self.d.agent_pfade("vera")["hermes"] / "cron" / "output" / job
+        ordner.mkdir(parents=True, exist_ok=True)
+        (ordner / f"2026-12-14_10-{lauf:02d}-00.md").write_text(
+            f"# Cron Job: postfach-{mail_id}\n\n## Prompt\n\nAuftrag\n\n## Response\n\n{antwort}\n", encoding="utf-8")
+
+    def test_cron_antwort_lesen(self):
+        self.antwort_ablegen("j1", 1, "abc123", "🟡 **ENTSCHEIDUNG** [V-H1-Dach] Dach reparieren\nLage: undicht")
+        self.antwort_ablegen("j2", 2, "def456", "[SILENT]")
+        o = self.d.agent_pfade("vera")["hermes"] / "cron" / "output"
+        self.assertEqual(self.d.cron_antwort_lesen(o / "j1" / "2026-12-14_10-01-00.md"), ("abc123", "H1-Dach"))
+        self.assertEqual(self.d.cron_antwort_lesen(o / "j2" / "2026-12-14_10-02-00.md"), ("def456", ""))
+
+    def test_ein_vorgang_je_mailverlauf(self):
+        (self.d.DATEN / "leitstand").mkdir(parents=True, exist_ok=True)
+        self.lauf()
+        self.postfach["a1"] = mail("a1", "Mietvertrag Wohnung 14", "Anbei der Vertrag.", thread="t-vertrag")
+        self.lauf()
+        self.assertNotIn("Vorgang [V-", self.weckrufe[0][9])  # erster Kontakt: keine Vorgabe
+        self.antwort_ablegen("j1", 1, "a1", "🟡 ENTSCHEIDUNG [V-H1-W14-Mietvertrag] Vertrag pruefen")
+        self.postfach["a2"] = mail("a2", "Re: Mietvertrag Wohnung 14", "Hier noch die Anlage.", thread="t-vertrag")
+        erg = self.lauf()
+        self.assertEqual(erg["gelernt"], 1)
+        self.assertIn("[V-H1-W14-Mietvertrag]", self.weckrufe[1][9])  # Folgemail bekommt die Nummer vorgegeben
+        self.assertIn("keine neue", self.weckrufe[1][9])
+        # Agent vergibt trotzdem eine neue Nummer: Alias auf die erste, Leitstand fasst zusammen
+        self.antwort_ablegen("j2", 2, "a2", "🟡 ENTSCHEIDUNG [V-Haus1-W14-Vertrag] Anlage zum Vertrag")
+        erg = self.lauf()
+        self.assertEqual(erg["alias"], 1)
+        alias = json.loads((self.d.DATEN / "leitstand" / "vorgang-alias.json").read_text())["alias"]
+        self.assertEqual(alias, {"haus1-w14-vertrag": "H1-W14-Mietvertrag"})
+        self.assertEqual(self.lauf()["alias"], 0)  # schon gelernt: nichts doppelt
+
+    def test_anderer_verlauf_bleibt_eigener_vorgang(self):
+        self.lauf()
+        self.postfach["b1"] = mail("b1", "Heizung Haus 2", "Kalt.", thread="t-heizung")
+        self.lauf()
+        self.antwort_ablegen("j1", 1, "b1", "🟡 ENTSCHEIDUNG [V-H2-Heizung] Heizung")
+        self.postfach["b2"] = mail("b2", "Dach Haus 2", "Undicht.", thread="t-dach")
+        self.lauf()
+        self.assertNotIn("Vorgang [V-", self.weckrufe[1][9])
+
+    def test_lernen_gibt_nach_drei_fehlern_auf(self):
+        self.lauf()
+        self.antwort_ablegen("j1", 1, "weg1", "🟡 ENTSCHEIDUNG [V-X1] Alt")
+        self.lesefehler.add("weg1")  # Mail inzwischen geloescht
+        for _ in range(3):
+            self.lauf()
+        z = json.loads((self.d.AUSLOESER_DIR / "zustand.json").read_text())
+        self.assertIn("j1/2026-12-14_10-01-00.md", z["gelernt"])
+        self.assertEqual(z.get("lern_fehler"), {})
+
     def test_ausloeser_agent(self):
         self.assertEqual(self.d.ausloeser_agent({"AUSLOESER_AGENT": "kurt"}, DEFS), "vera")  # kurt hat kein gmail
         self.assertEqual(self.d.ausloeser_agent({}, DEFS), "vera")
