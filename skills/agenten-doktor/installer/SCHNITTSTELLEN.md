@@ -66,7 +66,8 @@ DEMO_DATEN=ja                        # nur Testserver: MietJUMP-Testdaten und Te
 Optional: `MODELL_KLEIN`, `DASH_BENUTZER` (Standard `team`), `RESTIC_REPOSITORY`, `LEITSTAND_INHABER` (Anmeldename des Inhabers im Leitstand, Standard `inhaber`), `TEAM_BENUTZER` (weitere Menschen als Rocket.Chat-Benutzernamen mit Komma: dürfen mit den Agenten schreiben und sind in allen Agenten-Räumen, entscheiden im Leitstand aber nicht), `MELDE_TELEGRAM_CHAT`
 (Chat-ID einer Telegram-Gruppe für Störungsmeldungen, z. B. `-5440882231`; der Doktor-Bot muss Mitglied sein.
 Bestätigungscodes gehen weiter nur an `EIGENTUEMER_TELEGRAM_ID`, nie in die Gruppe). `HERMES_CONFIG_VERSION`
-setzt `doktor aktualisieren`. `EIGENTUEMER_TELEGRAM_ID` weglassen, solange sie unbekannt ist (nie `0`):
+setzt `doktor aktualisieren`. `DRIVE_ORDNER` (Drive-Ordner-IDs mit Komma, die Agenten mit Recht `drive-lesen`
+samt Unterordnern lesen dürfen; leer = Drive gesperrt, nichts vorbelegen), `KALENDER_ID` (Standard `primary`). `EIGENTUEMER_TELEGRAM_ID` weglassen, solange sie unbekannt ist (nie `0`):
 `doktor telegram-koppeln` speichert sie nur, wenn sie fehlt.
 
 ## 3. geheim.env (nur Schlüsselnamen)
@@ -77,7 +78,8 @@ Vom Server selbst erzeugt: `RC_ADMIN_PASS`, `RC_EIGENTUEMER_PASS`, `RC_BOTPASS_<
 Vom Mac gesendet: `GITHUB_TOKEN` (nur Repo-Inhalte und PRs des Wissens-Repos), `TELEGRAM_BOT_TOKEN`,
 `DOKTOR_TELEGRAM_BOT_TOKEN` (optional, eigener Bot nur für Bestätigungscodes und Störungsmeldungen), `CLAUDE_CODE_OAUTH_TOKEN`
 (nur bei meridian), `OPENAI_API_KEY` / `OPENROUTER_API_KEY` (je nach Anbieter), `GMAIL_CLIENT_ID`,
-`GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, optional `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` für
+`GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, `GOOGLE_WACHE_REFRESH_TOKEN` (eigener Token nur mit
+`drive.readonly` und `calendar.events` aus `google-anmeldung.py --zweck drive-kalender`, gleicher OAuth-Client), optional `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` für
 ein externes restic-Ziel. Der Tailscale-Schlüssel kommt nie in `geheim.env`, `tailscale-beitritt`
 löscht ihn nach dem Beitritt.
 
@@ -198,6 +200,24 @@ Container als nobody (65534), Dateisystem nur lesend, Image per Digest fest; `NA
 `nahaus.env` sorgt dafuer, dass Compose die Wache nach einem Code-Update neu erzeugt.
 Compose-Profil `nahaus` startet, sobald `NAHAUS_REFRESH_TOKEN` in `geheim.env` steht.
 
+### Google-Wache (Dienst `google`, Port 8092, Netze `agenten` und `ausgang`)
+
+Hält den eigenen Google-Token (`GOOGLE_WACHE_REFRESH_TOKEN`), startet nur, wenn er gesetzt ist. Agenten sprechen sie
+mit `GOOGLE_WACHE_TOKEN` an (je Agent ein Schlüssel). Aktionen je Agent aus `rechte.yaml` (`google:`) und nur mit
+passendem Werkzeug in `agent.yaml`: `drive-lesen` (Werkzeug `drive`), `kalender-lesen` und `kalender-vorschlagen`
+(Werkzeug `kalender`). `google:` ändert nur der Eigentümer, Agenten-Vorschläge dazu weist der Doktor ab.
+
+- Drive: nur lesen, nur in `DRIVE_ORDNER` samt Unterordnern (Elternkette bis 30 Ebenen). Verknüpfungen nie.
+  Export: Google-Dokumente und Präsentationen als Text, Tabellen als CSV, PDF als Bytes, Textdateien direkt.
+- Kalender: Termine lesen. `POST /kalender/vorschlag` legt nur eine Karte in `daten/leitstand/kalender-freigaben/offen/`
+  (Prüfsumme). Der Inhaber entscheidet im Leitstand (Reiter Kalender); die Wache legt den Termin genau einmal an
+  (Karte erst nach `erledigt/` als „in-arbeit“, feste Termin-ID, ein zweites Anlegen ergibt 409). Keine Serien,
+  keine Videokonferenz, Gäste dürfen niemanden weiter einladen. Löschen, Ändern, Freigaben gibt es nicht.
+- Protokoll: Agent, Aktion, Status, Grundcode, geprüfte ID. Nie Suchbegriffe, Dateinamen, Inhalte oder Termintexte.
+
+Werkzeuge `drive` (ordner, liste, suchen, lesen, speichern) und `kalender` (termine, vorschlagen, freigaben);
+`drive lesen` nutzt für PDFs den PDF-Leser aus `gmail` (wird dafür mit eingehängt).
+
 ### gmail (nur Agenten mit Werkzeug gmail)
 ```
 gmail suchen "<gmail-suchanfrage>" [--max 20]      # Liste: id, Datum, Absender, Betreff, Anhaenge
@@ -295,6 +315,7 @@ routinen:
 ```yaml
 lesen: ["team/**", "agenten/vera/**"]          # was in den Ausschnitt kommt
 vorschlagen: ["agenten/vera/wissen/**", "agenten/vera/beispiele/**", "agenten/vera/testfragen.yaml", "team/objekte/**"]
+google: [drive-lesen, kalender-lesen, kalender-vorschlagen]   # nur mit Werkzeug drive bzw. kalender wirksam
 ```
 Kurt hat zusätzlich `lesen: ["geschaeftsfuehrung/**", "agenten/*/agent.yaml", ...]` und
 `vorschlagen: ["agenten/**"]` (Einstellen neuer Agenten). Kein anderer Agent liest `geschaeftsfuehrung/`.

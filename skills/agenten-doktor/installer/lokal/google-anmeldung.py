@@ -30,6 +30,15 @@ SCOPES = (
     # andere verhindert die Postfach-Wache auf dem Server (Erlaubnisliste), nicht der Scope.
     "https://www.googleapis.com/auth/gmail.modify",
 )
+# Zweiter, getrennter Zugang fuer die Google-Wache: eigener Refresh-Token NUR mit diesen Bereichen.
+# Ohne include_granted_scopes stellt Google ein neues Token nur fuer diese Bereiche aus; das Gmail-Token der
+# Postfach-Wache bleibt gueltig und unveraendert (jedes Refresh-Token steht fuer sich).
+SCOPES_DRIVE_KALENDER = (
+    "https://www.googleapis.com/auth/drive.readonly",
+    # calendar.events: Termine lesen und anlegen. Anlegen nur nach Freigabe im Leitstand, Loeschen sperrt die Wache.
+    "https://www.googleapis.com/auth/calendar.events",
+)
+DRIVE_ABOUT = os.environ.get("DRIVE_API_BASIS", "https://www.googleapis.com/drive/v3").rstrip("/") + "/about?fields=user(emailAddress)"
 KC_DIENST = "agenten-doktor"
 WARTEZEIT = 300
 ZEITLIMIT = 30
@@ -45,6 +54,7 @@ google-anmeldung: Gmail-Zugang für die Agenten einrichten (läuft auf dem Mac d
 
 Aufruf:
   google-anmeldung.py [client_secret_XXX.json] [--postfach ADRESSE] [--projekt NAME] [--kein-browser]
+                      [--zweck gmail|drive-kalender]
 
 Ablauf:
   1. Client-ID und Client-Secret kommen aus der heruntergeladenen JSON-Datei eines
@@ -58,6 +68,11 @@ Ablauf:
      wird nur gespeichert, wenn genau dieses Konto angemeldet ist (Schutz vor dem falschen Postfach).
   Danach auf den Server: doktor-lokal.sh geheimnis-senden <root@host> gmail-refresh-token
   GMAIL_REFRESH_TOKEN, ebenso gmail-client-id und gmail-client-secret.
+
+Mit --zweck drive-kalender entsteht ein eigener Zugang fuer die Google-Wache (Drive lesen, Kalender):
+nur drive.readonly und calendar.events, gespeichert als <projekt>/google-wache-refresh-token, auf den
+Server als GOOGLE_WACHE_REFRESH_TOKEN. Derselbe OAuth-Client, das Gmail-Token bleibt unveraendert.
+Drive-API und Kalender-API muessen im Projekt aktiviert und beide Bereiche im Zustimmungsbildschirm eingetragen sein.
 
 Berechtigung: gmail.modify (die Postfach-Wache auf dem Server laesst nur Lesen, Entwuerfe und eigene Labels durch).
 {HINWEIS_PRODUKTION}
@@ -211,10 +226,22 @@ def profil_adresse(access_token):
         raise Fehler(f"Testaufruf an Gmail fehlgeschlagen ({e.reason}).")
 
 
-def anmelden(datei, projekt, browser=True, postfach=None):
+def drive_adresse(access_token):
+    anfrage = urllib.request.Request(DRIVE_ABOUT, headers={"Authorization": "Bearer " + access_token})
+    try:
+        with urllib.request.urlopen(anfrage, timeout=ZEITLIMIT) as r:
+            return ((json.loads(r.read() or b"{}").get("user") or {}).get("emailAddress")) or "unbekannt"
+    except urllib.error.HTTPError as e:
+        raise Fehler(f"Testaufruf an Drive fehlgeschlagen (HTTP {e.code}). Ist die Google Drive API im Projekt aktiviert?")
+    except urllib.error.URLError as e:
+        raise Fehler(f"Testaufruf an Drive fehlgeschlagen ({e.reason}).")
+
+
+def anmelden(datei, projekt, browser=True, postfach=None, zweck="gmail"):
     if not shutil.which("security"):
         raise Fehler("Der Befehl security fehlt. Dieser Helfer läuft nur auf dem Mac (Schlüsselbund).")
     cid, geheim = client_laden(datei, projekt)
+    scopes = SCOPES_DRIVE_KALENDER if zweck == "drive-kalender" else SCOPES
     verifier, challenge = pkce()
     state = secrets.token_urlsafe(24)
 
@@ -225,7 +252,7 @@ def anmelden(datei, projekt, browser=True, postfach=None):
         "client_id": cid,
         "redirect_uri": redirect,
         "response_type": "code",
-        "scope": " ".join(SCOPES),
+        "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
         "code_challenge": challenge,
@@ -269,17 +296,21 @@ def anmelden(datei, projekt, browser=True, postfach=None):
         raise Fehler("Google hat kein Refresh-Token geliefert. Entferne den Zugriff der App unter "
                      "myaccount.google.com/permissions und starte erneut.")
     erteilt = set((antwort.get("scope") or "").split())
-    fehlend = [s.rsplit("/", 1)[-1] for s in SCOPES if s not in erteilt]
+    fehlend = [s.rsplit("/", 1)[-1] for s in scopes if s not in erteilt]
     if erteilt and fehlend:
         raise Fehler(f"Nicht alle Berechtigungen erteilt, es fehlt: {', '.join(fehlend)}. "
                      "Bitte erneut starten und alle Haken setzen. Nichts gespeichert.")
-    adresse = profil_adresse(access)
+    zuviel = sorted(s.rsplit("/", 1)[-1] for s in erteilt - set(scopes) if s.startswith("https://www.googleapis.com/auth/"))
+    if zuviel:
+        raise Fehler(f"Google hat mehr Rechte erteilt als verlangt ({', '.join(zuviel)}). Nichts gespeichert.")
+    adresse = drive_adresse(access) if zweck == "drive-kalender" else profil_adresse(access)
     # Falsches Konto (z. B. das private Postfach des Geschaeftsfuehrers) gar nicht erst speichern.
     if postfach and adresse.lower() != postfach.lower():
         raise Fehler(f"Angemeldet als {adresse}, erwartet war {postfach}. Nichts gespeichert. "
                      "Bitte erneut starten und das richtige Konto wählen.")
-    kc_schreiben(projekt, "gmail-refresh-token", refresh)
-    print(f"Refresh-Token im Schlüsselbund gespeichert (Dienst {KC_DIENST}, Konto {projekt}/gmail-refresh-token).")
+    name = "google-wache-refresh-token" if zweck == "drive-kalender" else "gmail-refresh-token"
+    kc_schreiben(projekt, name, refresh)
+    print(f"Refresh-Token im Schlüsselbund gespeichert (Dienst {KC_DIENST}, Konto {projekt}/{name}).")
     print(f"Verbunden mit: {adresse}")
     print()
     print(HINWEIS_PRODUKTION)
@@ -296,13 +327,15 @@ def main(argv=None):
     p.add_argument("--projekt", default=os.environ.get("DOKTOR_PROJEKT", "agenten"))
     p.add_argument("--kein-browser", action="store_true")
     p.add_argument("--postfach")
+    p.add_argument("--zweck", choices=("gmail", "drive-kalender"), default="gmail")
     try:
         a = p.parse_args(argv)
         if not re.match(r"^[A-Za-z0-9._-]+$", a.projekt):
             raise Aufruffehler(f"ungültiger Projektname {a.projekt!r}")
         if a.postfach and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", a.postfach):
             raise Aufruffehler(f"ungültige Adresse {a.postfach!r}")
-        return anmelden(a.datei, a.projekt, browser=not a.kein_browser, postfach=a.postfach)
+        return anmelden(a.datei, a.projekt, browser=not a.kein_browser, postfach=a.postfach,
+                        zweck=a.zweck)
     except Aufruffehler as e:
         print(f"Falscher Aufruf: {e}. Hilfe: google-anmeldung.py -h", file=sys.stderr)
         return 2

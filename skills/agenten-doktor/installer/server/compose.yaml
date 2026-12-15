@@ -6,8 +6,8 @@
 # Netze:
 #   web      Caddy und die Dienste, die Caddy veroeffentlicht
 #   chatdb   nur MongoDB und Rocket.Chat (kein Agent erreicht die Datenbank), ohne Internet
-#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian, Postfach- und Nahaus-Wache, OHNE Internet
-#   ausgang  nur fuer Dienste, die nach draussen muessen (Meridian zum Modell, Postfach-Wache zu Google,
+#   agenten  Agenten, Rocket.Chat, Dateiablage (WebDAV), MietJUMP, Meridian, Postfach-, Nahaus- und Google-Wache, OHNE Internet
+#   ausgang  nur fuer Dienste, die nach draussen muessen (Meridian zum Modell, Postfach- und Google-Wache zu Google,
 #            Nahaus-Wache zu mcp.nahaus.de).
 #            Agenten haengen nie in diesem Netz: kein Agent hat einen Weg nach draussen.
 #
@@ -177,6 +177,27 @@ services:
       - ./installer/nahaus:/app:ro
       - ./daten/nahaus-wache:/zustand
       - ./daten/leitstand/nahaus-freigaben:/freigaben
+    deploy:
+      resources:
+        limits: { memory: 256m }
+    networks: [agenten, ausgang]
+
+  google:
+    # Google-Wache: haelt einen eigenen Google-Token (drive.readonly, calendar.events), laesst Drive nur lesend in
+    # freigegebenen Ordnern durch, Kalender lesen, Termine nur nach Freigabe im Leitstand. Image fest wie bei Nahaus.
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    profiles: [google]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/google-wache.py"]
+    user: "65534:65534"
+    read_only: true
+    env_file:
+      - path: ./geheim/google.env
+        required: false
+    volumes:
+      - ./installer/google:/app:ro
+      - ./daten/leitstand/kalender-freigaben:/freigaben
     deploy:
       resources:
         limits: { memory: 256m }

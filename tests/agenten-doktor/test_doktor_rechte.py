@@ -196,6 +196,54 @@ if __name__ == "__main__":
 
 
 @unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class GoogleEinbindungTest(unittest.TestCase):
+    """Google-Wache: Rechte nur aus rechte.yaml und passendem Werkzeug, Agent sieht nur seinen Schluessel."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.d = doktor_laden(self.tmp)
+        self.d.logbuch = lambda *a, **k: None
+        self.d.GEHEIM_DIR.mkdir(parents=True, exist_ok=True)
+        self.d.GEHEIM.write_text("GMAIL_CLIENT_ID=client-1\nGMAIL_CLIENT_SECRET=cs-geheim\n"
+                                 "GOOGLE_WACHE_REFRESH_TOKEN=gw-geheim-0123456789\n")
+
+    def test_rechte_nur_mit_werkzeug(self):
+        r = self.d.google_rechte
+        self.assertEqual(r(["drive", "kalender"], ["drive-lesen", "kalender-lesen", "kalender-vorschlagen", "drive-schreiben"]),
+                         ["drive-lesen", "kalender-lesen", "kalender-vorschlagen"])
+        self.assertEqual(r(["kalender"], ["drive-lesen", "kalender-lesen"]), ["kalender-lesen"])
+        self.assertEqual(r(["drive"], None), [], "ohne Eintrag in rechte.yaml nichts")
+        self.assertEqual(r([], ["drive-lesen"]), [], "ohne Werkzeug nichts")
+        self.assertIn("drive", self.d.BEKANNTE_WERKZEUGE)
+        self.assertIn("kalender", self.d.BEKANNTE_WERKZEUGE)
+
+    def test_env_der_wache_und_ordner_leer(self):
+        defs = {"vera": {"werkzeuge": ["drive", "kalender"], "rechte": {"google": ["drive-lesen", "kalender-vorschlagen"]}},
+                "kurt": {"werkzeuge": [], "rechte": {"google": []}}}
+        self.assertTrue(self.d.google_konfigurieren(defs))
+        env = self.d.lies_env(self.d.GEHEIM_DIR / "google.env")
+        self.assertEqual(env["GOOGLE_REFRESH_TOKEN"], "gw-geheim-0123456789")
+        self.assertEqual(env["GOOGLE_CLIENT_ID"], "client-1")
+        self.assertEqual(env["GOOGLE_ZUGAENGE"], f"vera:{self.d.geheim()['GOOGLE_SCHLUESSEL_VERA']}")
+        self.assertEqual(env["GOOGLE_RECHTE"], "vera:drive-lesen|kalender-vorschlagen")
+        self.assertEqual(env["DRIVE_ORDNER"], "", "nichts vorbelegt: Drive gesperrt, bis der Eigentuemer Ordner nennt")
+        self.assertEqual(oct((self.d.GEHEIM_DIR / "google.env").stat().st_mode & 0o777), "0o600")
+        for ordner in ("offen", "entscheidungen", "erledigt"):
+            self.assertTrue((self.d.DATEN / "leitstand" / "kalender-freigaben" / ordner).is_dir())
+
+    def test_ohne_token_keine_wache(self):
+        self.d.GEHEIM.write_text("GMAIL_CLIENT_ID=client-1\n")
+        self.assertFalse(self.d.google_konfigurieren({"vera": {"werkzeuge": ["drive"], "rechte": {"google": ["drive-lesen"]}}}))
+
+    def test_google_rechte_nie_per_vorschlag(self):
+        t = RechteTest("test_glob")
+        t.setUp()
+        (t.d.WISSEN / "agenten" / "vera" / "rechte.yaml").write_text('lesen: ["team/**"]\nvorschlagen: []\n')
+        o = t.vorschlag("kurt", {"agenten/vera/rechte.yaml": 'lesen: ["team/**"]\nvorschlagen: []\ngoogle: ["drive-lesen"]\n'})
+        self.assertIn("Google-Rechte", t.d.vorschlag_pruefen("kurt", t.kurt, o)[1])
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
 class NahausEinbindungTest(unittest.TestCase):
     """Nahaus: Agent bekommt nur den Wache-Schluessel als MCP-Eintrag, die Anmeldung bleibt in nahaus.env."""
 

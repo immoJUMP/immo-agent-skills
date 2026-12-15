@@ -248,6 +248,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
         profile += ["--profile", "postfach"]
     if geheim().get("NAHAUS_REFRESH_TOKEN"):
         profile += ["--profile", "nahaus"]
+    if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        profile += ["--profile", "google"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         profile += ["--profile", "mietjump"]
     cmd = ["docker", "compose", "--project-directory", str(BASIS), "-p", "agenten", *compose_dateien(), *profile, *args]
@@ -415,7 +417,8 @@ def agenten_definitionen() -> dict:
             r = yaml.safe_load((a / "rechte.yaml").read_text(encoding="utf-8")) or {}
         d["rechte"] = {"lesen": r.get("lesen") or [], "vorschlagen": r.get("vorschlagen") or [],
                        "nahaus_schreiben": nahaus_muster(r.get("nahaus_schreiben")),
-                       "nahaus_direkt": nahaus_muster(r.get("nahaus_direkt"))}
+                       "nahaus_direkt": nahaus_muster(r.get("nahaus_direkt")),
+                       "google": google_rechte(d.get("werkzeuge"), r.get("google"))}
         d["ordner"] = a
         defs[slug] = d
     return defs
@@ -494,7 +497,8 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         "agent": {"reasoning_effort": "medium", "run_budget_seconds": 1800, "disabled_toolsets": gesperrt},
         "approvals": {"mode": "off"},
         "terminal": {"timeout": 600, "cwd": "/opt/data/arbeit",
-                     "env_passthrough": ["AGENT_SLUG", "DASH_BASIS_URL", "POSTFACH_TOKEN", "GMAIL_API_BASIS", "WEBDAV_ZUGANG", "TZ"]},
+                     "env_passthrough": ["AGENT_SLUG", "DASH_BASIS_URL", "POSTFACH_TOKEN", "GMAIL_API_BASIS", "WEBDAV_ZUGANG",
+                                         "GOOGLE_WACHE_TOKEN", "GOOGLE_WACHE_URL", "TZ"]},
         "memory": {"memory_char_limit": 4000, "user_char_limit": 2000},
         "skills": {"disabled": ["google-workspace", "notion"] + [str(x) for x in (d.get("skills_aus") or [])]},
         "curator": {"prune_builtins": False},
@@ -769,6 +773,52 @@ def nahaus_konfigurieren(defs: dict) -> bool:
     return True
 
 
+# Google-Wache (Drive lesen, Kalender lesen, Termine nur mit Freigabe). Eigener Refresh-Token nur mit drive.readonly
+# und calendar.events, getrennt vom Gmail-Token; derselbe OAuth-Client wie Gmail (GMAIL_CLIENT_ID/-SECRET).
+GOOGLE_AKTIONEN = {"drive": {"drive-lesen"}, "kalender": {"kalender-lesen", "kalender-vorschlagen"}}
+
+
+def google_rechte(werkzeuge, liste) -> list:
+    """Aktionen der Google-Wache: nur, was rechte.yaml (google:) nennt UND zu einem Werkzeug in agent.yaml passt."""
+    erlaubt = set().union(*(GOOGLE_AKTIONEN.get(str(w), set()) for w in (werkzeuge or [])))
+    return sorted({str(x) for x in (liste or []) if str(x) in erlaubt})
+
+
+def google_schluessel(slug: str) -> str:
+    key = f"GOOGLE_SCHLUESSEL_{slug.upper().replace('-', '_')}"
+    if not geheim().get(key):
+        geheim_setzen(key, zufall(32))
+    return geheim()[key]
+
+
+def google_konfigurieren(defs: dict) -> bool:
+    """Schreibt geheim/google.env (Google-Token nur hier) und gibt zurueck, ob die Google-Wache eingerichtet ist."""
+    g = geheim()
+    if not g.get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        return False
+    mit = {s: d for s, d in defs.items() if (d.get("rechte") or {}).get("google")}
+    # Die Wache laeuft als nobody (65534) wie der Leitstand; beide teilen sich nur den Freigabe-Ordner.
+    for ordner in ("offen", "entscheidungen", "erledigt"):
+        (DATEN / "leitstand" / "kalender-freigaben" / ordner).mkdir(parents=True, exist_ok=True)
+    os.chmod(DATEN / "leitstand" / "kalender-freigaben", 0o700)
+    besitz_setzen(DATEN / "leitstand", 65534)
+    k = konfig()
+    try:
+        code = hashlib.sha256((INST / "google" / "google-wache.py").read_bytes()).hexdigest()[:12]
+    except OSError:
+        code = "-"
+    schreibe_env(GEHEIM_DIR / "google.env", {
+        "GOOGLE_CLIENT_ID": g.get("GMAIL_CLIENT_ID", ""), "GOOGLE_CLIENT_SECRET": g.get("GMAIL_CLIENT_SECRET", ""),
+        "GOOGLE_REFRESH_TOKEN": g["GOOGLE_WACHE_REFRESH_TOKEN"],
+        "GOOGLE_ZUGAENGE": ",".join(f"{s}:{google_schluessel(s)}" for s in mit),
+        "GOOGLE_RECHTE": ",".join(f"{s}:{'|'.join(d['rechte']['google'])}" for s, d in mit.items()),
+        # Welche Drive-Ordner die Agenten sehen, entscheidet der Eigentuemer (konfig.env). Leer = Drive gesperrt.
+        "DRIVE_ORDNER": k.get("DRIVE_ORDNER", ""), "KALENDER_ID": k.get("KALENDER_ID", "primary"),
+        "KALENDER_ZEITZONE": k.get("ZEITZONE", "Europe/Berlin"), "GOOGLE_FREIGABEN": "/freigaben",
+        "GOOGLE_CODE": code}, "nur fuer die Google-Wache")
+    return True
+
+
 def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
     """Rendert HERMES_HOME des Agenten. Gibt True zurueck, wenn sich etwas geaendert hat."""
     p = agent_pfade(slug)
@@ -808,7 +858,7 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         if k.get("EIGENTUEMER_TELEGRAM_ID"):
             env["TELEGRAM_ALLOWED_USERS"] = k["EIGENTUEMER_TELEGRAM_ID"]
             env["TELEGRAM_HOME_CHANNEL"] = k["EIGENTUEMER_TELEGRAM_ID"]
-    env = {kk: vv for kk, vv in env.items() if not kk.startswith(("POSTFACH_", "GMAIL_", "WEBDAV_"))}
+    env = {kk: vv for kk, vv in env.items() if not kk.startswith(("POSTFACH_", "GMAIL_", "WEBDAV_", "GOOGLE_"))}
     # Zugaenge der Werkzeuge liegen in einer root-eigenen Datei ausserhalb des Agenten-Ordners,
     # Docker liest sie beim Start als Container-Umgebung ein. Der Agent kann sie nicht veraendern.
     wz = {"WEBDAV_ZUGANG": f"{slug}:{webdav_passwort(slug)}"}
@@ -816,6 +866,10 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         # Der Agent bekommt nur seinen Schluessel fuer die Postfach-Wache, nie den Google-Token.
         wz["POSTFACH_TOKEN"] = postfach_schluessel(slug)
         wz["GMAIL_API_BASIS"] = "http://postfach:8090/gmail/v1"
+    if (d.get("rechte") or {}).get("google") and g.get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        # Nur der Schluessel fuer die Google-Wache, nie der Google-Token.
+        wz["GOOGLE_WACHE_TOKEN"] = google_schluessel(slug)
+        wz["GOOGLE_WACHE_URL"] = "http://google:8092"
     schreibe_env(DATEN / "werkzeug-env" / f"{slug}.env", wz, f"Werkzeug-Zugaenge fuer {slug}, nur root")
     if k.get("MODELL_ANBIETER") == "openai" and g.get("OPENAI_API_KEY"):
         env["OPENAI_API_KEY"] = g["OPENAI_API_KEY"]
@@ -902,8 +956,10 @@ def compose_agenten_schreiben(defs: dict, k: dict) -> None:
             f"{p['arbeit']}:/opt/data/arbeit",
             f"{p['skills']}:/opt/data/skills/eigene:ro",
         ]
-        for w in ("veroeffentlichen", "vorschlag", "gmail"):
-            if (w in werkzeuge or w in ("veroeffentlichen", "vorschlag")) and (INST / "werkzeuge" / w).exists():
+        # drive nutzt den PDF-Leser aus gmail; ohne POSTFACH_TOKEN kommt gmail selbst nicht ans Postfach
+        for w in ("veroeffentlichen", "vorschlag", "gmail", "drive", "kalender"):
+            if (w in werkzeuge or w in ("veroeffentlichen", "vorschlag") or (w == "gmail" and "drive" in werkzeuge)) \
+                    and (INST / "werkzeuge" / w).exists():
                 vol.append(f"{INST / 'werkzeuge' / w}:/usr/local/bin/{w}:ro")
         if d.get("telegram"):  # Leitstand-Lage (doktor wiedervorlagen), nur lesen
             gf_lage_ordner(slug).mkdir(parents=True, exist_ok=True)
@@ -1131,7 +1187,7 @@ def freigabe_noetig(pfade: list) -> str:
     return "fach"
 
 
-BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "nahaus", "veroeffentlichen", "vorschlag", "fallbuch", "browser"}
+BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "nahaus", "veroeffentlichen", "vorschlag", "fallbuch", "browser", "drive", "kalender"}
 PFAD_OK = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß_][A-Za-z0-9ÄÖÜäöüß_. ()+,-]*$")
 
 
@@ -1219,6 +1275,8 @@ def vorschlag_pruefen(slug: str, d: dict, ordner: Path) -> tuple:
                 if neu.get(art) != bisher.get(art):
                     return None, (f"{p}: Schreibrechte in Nahaus ({art}) aendert nur der Eigentuemer direkt, "
                                   "nicht per Vorschlag")
+            if neu.get("google") != bisher.get("google"):
+                return None, f"{p}: Google-Rechte (Drive, Kalender) aendert nur der Eigentuemer direkt, nicht per Vorschlag"
     for p in alle:
         # Ein Einstellungsantrag bringt das erste Aenderungsprotokoll des NEUEN Agenten mit
         if p.count("/") == 2 and p.startswith("agenten/") and p.endswith("/aenderungen.md") and p.split("/")[1] in neue_agenten:
@@ -2052,6 +2110,7 @@ def alle_ausrollen(k: dict, defs: dict, erzwingen_rc: bool = False) -> list:
         mietjump_einrichten(k, defs)
     postfach_konfigurieren(defs)
     nahaus_konfigurieren(defs)
+    google_konfigurieren(defs)
     ohne_konto = [s for s in defs if s not in (rci.get("bots") or {})]
     if dateiablage_konfigurieren({s: d for s, d in defs.items() if s not in ohne_konto}):
         run(["docker", "exec", "agenten-dateien-1", "nginx", "-s", "reload"], check=False)
@@ -3052,6 +3111,8 @@ def pruefungen(mit_modell: bool) -> list:
         feste.append("agenten-postfach-1")
     if geheim().get("NAHAUS_REFRESH_TOKEN"):
         feste.append("agenten-nahaus-1")
+    if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        feste.append("agenten-google-1")
     for c in feste + [f"agent-{s}" for s in defs]:
         s, t = st.get(c, ("fehlt", ""))
         if s == "running":
@@ -3114,6 +3175,15 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((GRUEN if s_ == 200 else ROT, "Postfach-Wache", f"HTTP {s_}"))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Postfach-Wache", str(e)[:120]))
+    if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        try:
+            s_, g_ = http_json("GET", f"http://{container_ip('agenten-google-1')}:8092/gesund", timeout=5)
+            erg.append((GRUEN if s_ == 200 and g_.get("drive_ordner") else GELB if s_ == 200 else ROT, "Google-Wache",
+                        f"HTTP {s_}, Drive-Ordner {g_.get('drive_ordner', 0) if isinstance(g_, dict) else '?'}"
+                        + ("" if isinstance(g_, dict) and g_.get("drive_ordner") else " (DRIVE_ORDNER leer: Drive gesperrt)")
+                        + (f", {g_.get('freigaben_offen')} Terminvorschlaege offen" if isinstance(g_, dict) and g_.get("freigaben_offen") else "")))
+        except Exception as e:  # noqa: BLE001
+            erg.append((ROT, "Google-Wache", str(e)[:120]))
         k_ = konfig()
         modi = (ausloeser_modus(k_, "AUSLOESER_NOTFALL", ("aus", "schatten", "an")),
                 ausloeser_modus(k_, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll")))
@@ -3265,6 +3335,8 @@ def stoerung_in_worten(name: str, defs: dict) -> str:
             "agenten-mietjump-1": "MietJUMP ist nicht erreichbar",
             "Postfach-Wache": "die Agenten kommen nicht an das Postfach",
             "agenten-postfach-1": "die Agenten kommen nicht an das Postfach",
+            "Google-Wache": "die Agenten kommen nicht an Drive und Kalender",
+            "agenten-google-1": "die Agenten kommen nicht an Drive und Kalender",
             "Nahaus-Wache": "die Agenten kommen nicht an Nahaus",
             "agenten-nahaus-1": "die Agenten kommen nicht an Nahaus",
             "Festplatte": "die Festplatte des Servers ist fast voll",

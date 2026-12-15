@@ -14,6 +14,8 @@ Sicherheit:
   entscheidungen/, die Wache fuehrt nur Aufrufe aus, deren Pruefsumme passt. Agenten kommen an keinen der Ordner.
 - Rueckfragen: Fragt der Inhaber im Thread nach (Knopf "Rueckfrage" oder eine Nachricht, die mit "Rueckfrage" beginnt
   oder mit "?" endet), bleibt die Karte offen, bis er danach entscheidet. Im Zweifel bleibt eine Karte offen.
+- Kalender-Freigaben: die Google-Wache legt Terminvorschlaege der Agenten in daten/leitstand/kalender-freigaben/offen/
+  ab (gleiches Format und gleicher Ablauf wie Nahaus-Freigaben). Den Termin legt nur die Wache an, genau einmal.
 - Mail-Entwuerfe: Die Postfach-Wache legt jeden Entwurf als Karte in daten/leitstand/entwuerfe/ ab. Der Inhaber
   kann ihn hier senden oder verwerfen; die Entscheidung (mit Pruefsumme) landet in entwuerfe/entscheidungen/,
   die Postfach-Wache sendet nur, wenn der Entwurf in Gmail noch genau der Karte entspricht.
@@ -39,6 +41,7 @@ INHABER = os.environ.get("INHABER_BENUTZER", "inhaber")
 TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
 CACHE_SEK = 20
 FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
+KALENDER_ID = re.compile(r"^K-[0-9a-f]{10}$")
 ENTWURF_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 ENTWURF_ANZEIGE = 8000  # Zeichen, die der Leitstand zeigt. Laengere Entwuerfe nur in Gmail senden.
 
@@ -258,7 +261,7 @@ def lage_bauen() -> dict:
     except (OSError, ValueError, AttributeError):
         wiedervorlagen = []
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
-            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
+            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "kalender": nahaus_lesen(bots, "kalender-freigaben", KALENDER_ID, "📅"), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
 
 
@@ -310,21 +313,21 @@ def entwuerfe_lesen(bots: dict) -> list:
     return sorted(liste, key=lambda x: x["zeit"], reverse=True)[:40]
 
 
-def nahaus_lesen(bots: dict) -> list:
-    """Offene Nahaus-Freigaben (daten/leitstand/nahaus-freigaben/offen/*.json) und die letzten erledigten."""
+def nahaus_lesen(bots: dict, art: str = "nahaus-freigaben", id_re=FREIGABE_ID, emoji: str = "🏠") -> list:
+    """Offene Freigaben (daten/leitstand/<art>/offen/*.json) und die letzten erledigten. Nahaus und Kalender."""
     liste = []
     for ordner in ("offen", "erledigt"):
-        for f in (DATEN / "nahaus-freigaben" / ordner).glob("N-*.json"):
+        for f in (DATEN / art / ordner).glob(id_re.pattern[1:2] + "-*.json"):
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if not FREIGABE_ID.match(str(d.get("id", ""))):
+            if not id_re.match(str(d.get("id", ""))):
                 continue
             b = bots.get(d.get("agent"), {})
             argumente = json.dumps(d.get("argumente"), ensure_ascii=False, indent=1) if ordner == "offen" else ""
             liste.append({"id": d["id"], "agent": d.get("agent", ""), "agent_name": b.get("name", d.get("agent", "")),
-                          "emoji": b.get("emoji", "🏠"), "werkzeug": str(d.get("werkzeug", ""))[:120],
+                          "emoji": b.get("emoji", emoji), "werkzeug": str(d.get("werkzeug", ""))[:120],
                           "argumente": argumente, "vollstaendig": len(argumente) <= 12000,
                           "pruefsumme": str(d.get("pruefsumme", ""))[:64], "stand": "wartet" if ordner == "offen" else str(d.get("stand", "")),
                           "ergebnis": str(d.get("ergebnis", ""))[:500], "von": str(d.get("von", ""))[:80],
@@ -371,31 +374,41 @@ def entwurf_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
     return 200, {"ok": True}
 
 
-def nahaus_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
+def nahaus_entscheiden(benutzer: str, d: dict, art: str = "nahaus-freigaben") -> tuple[int, dict]:
+    kalender = art == "kalender-freigaben"
     fid, summe, entscheidung = str(d.get("id") or ""), str(d.get("pruefsumme") or ""), d.get("entscheidung")
-    if not FREIGABE_ID.match(fid) or entscheidung not in ("ja", "nein") or not re.fullmatch(r"[0-9a-f]{64}", summe):
+    if not (KALENDER_ID if kalender else FREIGABE_ID).match(fid) or entscheidung not in ("ja", "nein") \
+            or not re.fullmatch(r"[0-9a-f]{64}", summe):
         return 400, {"fehler": "ungueltige Freigabe"}
     try:
-        offen = json.loads((DATEN / "nahaus-freigaben" / "offen" / f"{fid}.json").read_text(encoding="utf-8"))
+        offen = json.loads((DATEN / art / "offen" / f"{fid}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return 404, {"fehler": "Freigabe nicht (mehr) offen"}
     if offen.get("pruefsumme") != summe:
         return 409, {"fehler": "Die Freigabe hat sich geaendert. Neu laden und noch einmal pruefen."}
     if len(json.dumps(offen.get("argumente"), ensure_ascii=False, indent=1)) > 12000 and entscheidung == "ja":
         return 400, {"fehler": "Zu gross, um sie hier vollstaendig zu pruefen. Bitte ablehnen und kleiner vorlegen lassen."}
-    ziel = DATEN / "nahaus-freigaben" / "entscheidungen"
+    ziel = DATEN / art / "entscheidungen"
     ziel.mkdir(parents=True, exist_ok=True)
+    if (ziel / f"{fid}.json").exists():
+        return 409, {"fehler": "Schon entschieden, die Wache arbeitet daran."}
     tmp = ziel / f".{fid}.neu"
     tmp.write_text(json.dumps({"id": fid, "pruefsumme": summe, "entscheidung": entscheidung, "von": benutzer,
                                "zeit": time.time()}), encoding="utf-8")
     os.replace(tmp, ziel / f"{fid}.json")
-    protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer, "nahaus_freigabe": fid,
+    protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer,
+               ("kalender_freigabe" if kalender else "nahaus_freigabe"): fid,
                "agent": offen.get("agent"), "werkzeug": offen.get("werkzeug"), "entscheidung": entscheidung})
     b = konfig().get("bots", {}).get(offen.get("agent"), {})
     if b.get("rid") and rc_kopf():  # Agent aufwecken; die Entscheidung selbst gilt auch ohne diese Nachricht
-        text = (f"@{offen['agent']} Nahaus-Freigabe {fid} ({offen.get('werkzeug')}): "
-                + ("freigegeben, die Nahaus-Wache fuehrt sie jetzt aus." if entscheidung == "ja" else "abgelehnt, nichts geaendert.")
-                + " Ergebnis mit nahaus_freigabe_status pruefen.")
+        if kalender:
+            text = (f"@{offen['agent']} Terminvorschlag {fid} (\"{str((offen.get('argumente') or {}).get('titel', ''))[:80]}\"): "
+                    + ("freigegeben, die Google-Wache traegt ihn jetzt ein." if entscheidung == "ja"
+                       else "abgelehnt, nichts eingetragen.") + " Stand mit kalender freigaben pruefen.")
+        else:
+            text = (f"@{offen['agent']} Nahaus-Freigabe {fid} ({offen.get('werkzeug')}): "
+                    + ("freigegeben, die Nahaus-Wache fuehrt sie jetzt aus." if entscheidung == "ja" else "abgelehnt, nichts geaendert.")
+                    + " Ergebnis mit nahaus_freigabe_status pruefen.")
         try:
             rc("POST", "chat.postMessage", {"roomId": b["rid"], "text": text})
         except RuntimeError:
@@ -456,7 +469,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pfad = urllib.parse.urlsplit(self.path).path
-        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf"):
+        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender"):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
@@ -471,8 +484,9 @@ class Handler(BaseHTTPRequestHandler):
             code, antwort = entwurf_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
             lage(frisch=True)
             return self.senden(code, antwort)
-        if pfad == "/api/nahaus":
-            code, antwort = nahaus_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
+        if pfad in ("/api/nahaus", "/api/kalender"):
+            code, antwort = nahaus_entscheiden(self.benutzer(), d if isinstance(d, dict) else {},
+                                               "kalender-freigaben" if pfad == "/api/kalender" else "nahaus-freigaben")
             lage(frisch=True)
             return self.senden(code, antwort)
         text = str(d.get("text") or "").strip()

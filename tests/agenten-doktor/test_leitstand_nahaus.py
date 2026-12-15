@@ -75,5 +75,41 @@ class LeitstandNahausTest(unittest.TestCase):
         self.assertEqual(self.post({"id": "N-ffffffffff", "pruefsumme": SUMME, "entscheidung": "nein"}), 404)
 
 
+class LeitstandKalenderTest(LeitstandNahausTest):
+    """Terminvorschlaege der Google-Wache: gleicher Ablauf wie Nahaus-Freigaben, eigener Ordner und eigener Weg."""
+
+    def setUp(self):
+        super().setUp()
+        for o in ("offen", "entscheidungen", "erledigt"):
+            (self.daten / "kalender-freigaben" / o).mkdir(parents=True)
+        (self.daten / "kalender-freigaben" / "offen" / "K-0123456789.json").write_text(json.dumps({
+            "id": "K-0123456789", "agent": "vera", "werkzeug": "kalender-termin-anlegen",
+            "argumente": {"titel": "Begehung", "gaeste": ["handwerker@example.org"]}, "pruefsumme": SUMME, "zeit": 1}))
+
+    def kpost(self, daten, benutzer="inhaber"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_address[1]}/api/kalender",
+                                     data=json.dumps(daten).encode(), method="POST", headers={
+                                         "Content-Type": "application/json", "X-Leitstand": "1",
+                                         "X-Leitstand-Benutzer": benutzer})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_kalender_anzeige_und_entscheidung(self):
+        liste = self.api.nahaus_lesen({}, "kalender-freigaben", self.api.KALENDER_ID, "📅")
+        self.assertEqual([x["id"] for x in liste], ["K-0123456789"])
+        self.assertIn("handwerker@example.org", liste[0]["argumente"])
+        self.assertEqual(self.kpost({"id": "K-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, "team"), 403)
+        self.assertEqual(self.kpost({"id": "K-0123456789", "pruefsumme": "b" * 64, "entscheidung": "ja"}), 409)
+        self.assertEqual(self.kpost({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}), 400)
+        self.assertEqual(self.kpost({"id": "K-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}), 200)
+        e = json.loads((self.daten / "kalender-freigaben" / "entscheidungen" / "K-0123456789.json").read_text())
+        self.assertEqual((e["entscheidung"], e["von"]), ("ja", "inhaber"))
+        self.assertEqual(self.kpost({"id": "K-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}), 409, "nur einmal")
+        self.assertIsNone(self.entscheidung(), "Nahaus bleibt unberuehrt")
+
+
 if __name__ == "__main__":
     unittest.main()
