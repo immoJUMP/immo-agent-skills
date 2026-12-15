@@ -231,6 +231,14 @@ class GoogleEinbindungTest(unittest.TestCase):
         for ordner in ("offen", "entscheidungen", "erledigt"):
             self.assertTrue((self.d.DATEN / "leitstand" / "kalender-freigaben" / ordner).is_dir())
 
+    def test_passthrough_nur_mit_google_rechten(self):
+        k = {"MODELL_ANBIETER": "meridian"}
+        ohne = self.d.hermes_config("kurt", {"werkzeuge": []}, k, {})["terminal"]["env_passthrough"]
+        self.assertNotIn("GOOGLE_WACHE_TOKEN", ohne, "andere Agenten: config.yaml bleibt gleich, kein Neustart")
+        mit = self.d.hermes_config("vera", {"werkzeuge": ["drive"], "rechte": {"google": ["drive-lesen"]}}, k, {})
+        self.assertIn("GOOGLE_WACHE_TOKEN", mit["terminal"]["env_passthrough"])
+        self.assertEqual(mit["terminal"]["env_passthrough"][-1], "TZ")
+
     def test_ohne_token_keine_wache(self):
         self.d.GEHEIM.write_text("GMAIL_CLIENT_ID=client-1\n")
         self.assertFalse(self.d.google_konfigurieren({"vera": {"werkzeuge": ["drive"], "rechte": {"google": ["drive-lesen"]}}}))

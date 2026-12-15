@@ -497,8 +497,7 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         "agent": {"reasoning_effort": "medium", "run_budget_seconds": 1800, "disabled_toolsets": gesperrt},
         "approvals": {"mode": "off"},
         "terminal": {"timeout": 600, "cwd": "/opt/data/arbeit",
-                     "env_passthrough": ["AGENT_SLUG", "DASH_BASIS_URL", "POSTFACH_TOKEN", "GMAIL_API_BASIS", "WEBDAV_ZUGANG",
-                                         "GOOGLE_WACHE_TOKEN", "GOOGLE_WACHE_URL", "TZ"]},
+                     "env_passthrough": ["AGENT_SLUG", "DASH_BASIS_URL", "POSTFACH_TOKEN", "GMAIL_API_BASIS", "WEBDAV_ZUGANG", "TZ"]},
         "memory": {"memory_char_limit": 4000, "user_char_limit": 2000},
         "skills": {"disabled": ["google-workspace", "notion"] + [str(x) for x in (d.get("skills_aus") or [])]},
         "curator": {"prune_builtins": False},
@@ -524,6 +523,9 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
     else:
         # Kein "Gateway online/neu gestartet" und kein Stopp-Hinweis im Chat des Eigentuemers.
         cfg["platforms"]["telegram"] = {"gateway_restart_notification": False}
+    if (d.get("rechte") or {}).get("google") and geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
+        # Nur Agenten mit Google-Rechten: config.yaml der anderen bleibt gleich, sie starten nicht neu.
+        cfg["terminal"]["env_passthrough"][-1:-1] = ["GOOGLE_WACHE_TOKEN", "GOOGLE_WACHE_URL"]
     if "mietjump" in werkzeuge:
         token = geheim().get(f"MIETJUMP_AGENT_TOKEN_{slug.upper().replace('-', '_')}")
         if token:
