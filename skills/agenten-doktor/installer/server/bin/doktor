@@ -865,6 +865,11 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         if k.get("EIGENTUEMER_TELEGRAM_ID"):
             env["TELEGRAM_ALLOWED_USERS"] = k["EIGENTUEMER_TELEGRAM_ID"]
             env["TELEGRAM_HOME_CHANNEL"] = k["EIGENTUEMER_TELEGRAM_ID"]
+        if k.get("TEAM_TELEGRAM_GRUPPE"):
+            # Team-Gruppe: jedes Mitglied darf schreiben, der Agent antwortet nur, wenn er erwaehnt wird
+            # (@bot) oder jemand auf seine Nachricht antwortet. Wer drin ist, bestimmt der Gruppen-Admin.
+            env["TELEGRAM_GROUP_ALLOWED_CHATS"] = k["TEAM_TELEGRAM_GRUPPE"]
+            env["TELEGRAM_REQUIRE_MENTION"] = "true"
     env = {kk: vv for kk, vv in env.items() if not kk.startswith(("POSTFACH_", "GMAIL_", "WEBDAV_", "GOOGLE_"))}
     # Zugaenge der Werkzeuge liegen in einer root-eigenen Datei ausserhalb des Agenten-Ordners,
     # Docker liest sie beim Start als Container-Umgebung ein. Der Agent kann sie nicht veraendern.
