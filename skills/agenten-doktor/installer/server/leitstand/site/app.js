@@ -3,6 +3,7 @@
 const $ = (s, w = document) => w.querySelector(s);
 let lage = null, filter = "matrix";
 const aufgeklappt = new Set();  // Matrix: aufgeklappte Eintraege
+const haeuserAuf = new Set();  // Haeuser: aufgeklappte Haeuser
 const offeneDetails = new Set();  // Karten mit aufgeklappter Lage/Vorschlag (ueberlebt das Neuzeichnen)
 // Karte -> Zahl der Menschen-Nachrichten im Verlauf beim Senden. Bis eine neue erscheint, zeigt die Karte "gesendet".
 const gesendet = new Map();
@@ -469,6 +470,42 @@ function matrixBauen(ziel) {
   ziel.append(m);
 }
 
+const ALLGEMEIN = "Allgemein";
+
+function haeuserBauen(ziel) {
+  // Offene Karten je Haus (Feld objekt aus der API). Haeuser mit Dringendem zuerst, dann die mit den meisten Karten.
+  const gruppen = new Map();
+  lage.offen.forEach(k => {
+    const h = k.objekt || ALLGEMEIN;
+    if (!gruppen.has(h)) gruppen.set(h, []);
+    gruppen.get(h).push(k);
+  });
+  const reihe = [...gruppen.entries()].sort((a, b) =>
+    (a[0] === ALLGEMEIN) - (b[0] === ALLGEMEIN)
+    || b[1].some(k => k.dringend) - a[1].some(k => k.dringend)
+    || b[1].length - a[1].length || a[0].localeCompare(b[0], "de"));
+  const m = document.createElement("div"); m.className = "haeuser";
+  reihe.forEach(([haus, karten]) => {
+    karten.sort((a, b) => (b.dringend - a.dringend) || String(a.zeit).localeCompare(String(b.zeit)));
+    const dringend = karten.filter(k => k.dringend).length;
+    const auf = haeuserAuf.has(haus);
+    const feld = document.createElement("section"); feld.className = "feld haus" + (dringend ? " jetzt" : "") + (auf ? " auf" : "");
+    const kopf = document.createElement("button"); kopf.type = "button"; kopf.className = "feld-kopf haus-kopf";
+    kopf.setAttribute("aria-expanded", auf ? "true" : "false");
+    kopf.innerHTML = `<span class="ring"></span><div><b></b><small></small></div><span class="n"></span>`
+      + `<svg class="i pfeil" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`;
+    $("b", kopf).textContent = haus;
+    const aeltest = karten.reduce((x, k) => (!x || String(k.zeit) < x ? String(k.zeit) : x), "");
+    $("small", kopf).textContent = (dringend ? `${dringend} dringend · ` : "") + (aeltest ? `älteste ${alter(aeltest)}` : "");
+    $(".n", kopf).textContent = karten.length;
+    kopf.onclick = () => { auf ? haeuserAuf.delete(haus) : haeuserAuf.add(haus); zeichnen(); };
+    feld.append(kopf);
+    if (auf) karten.forEach(k => feld.append(eintragBauen(k)));
+    m.append(feld);
+  });
+  ziel.append(m);
+}
+
 function eintragBauen(k) {
   const id = k.id;
   const e = document.createElement("div"); e.className = "eintrag" + (aufgeklappt.has(id) ? " auf" : "");
@@ -480,7 +517,8 @@ function eintragBauen(k) {
   const art = k._art === "entwurf" ? "Mail-Entwurf" : k._art === "freigabe" ? (k.id.startsWith("K-") ? "Termin-Freigabe" : "Nahaus-Freigabe")
     : k.status === "antwort" ? "Antwort da" : k.status === "rueckfrage" ? "Rückfrage gestellt" : "Entscheidung";
   $(".t", r).textContent = k._art === "entwurf" ? (k.betreff || "(ohne Betreff)") : k._art === "freigabe" ? freigabeTitel(k) : k.titel;
-  $(".u", r).textContent = `${k.agent_name} · ${art} · ${alter(k.zeit)}`;
+  const haus = filter !== "haeuser" && k.objekt ? `${k.objekt} · ` : "";
+  $(".u", r).textContent = `${haus}${k.agent_name} · ${art} · ${alter(k.zeit)}`;
   r.onclick = () => { aufgeklappt.has(id) ? aufgeklappt.delete(id) : aufgeklappt.add(id); zeichnen(); };
   e.append(r);
   if (aufgeklappt.has(id)) e.append(bauen(k));
@@ -491,16 +529,18 @@ function zeichnen() {
   if (!lage) return;
   const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [], kalender = [...(lage.kalender || []), ...(lage.browser || [])];
   const freigaben = alleFreigaben();
-  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt
+  const liste = filter === "offen" || filter === "haeuser" ? lage.offen : filter === "erledigt" ? lage.erledigt
     : filter === "freigaben" ? freigaben : [...lage.offen, ...freigaben.filter(wartendeFreigabe)];
   const ziel = $("#karten"); ziel.textContent = "";
   if (filter === "matrix") matrixBauen(ziel);
+  else if (filter === "haeuser") haeuserBauen(ziel);
   else liste.forEach(k => ziel.append(bauen(k)));
   if (filter === "offen" || filter === "matrix") wiedervorlagenBauen(ziel, lage.wiedervorlagen || []);
   zahl("#anzahl-freigaben", freigaben.filter(wartendeFreigabe).length);
   const h = $("#hinweis");
   const zeilen = [];
   if (!liste.length) zeilen.push({ offen: "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich.",
+    haeuser: "Nichts offen. In keinem Haus wartet gerade etwas auf dich.",
     matrix: "Alles erledigt. Die Agenten haben gerade nichts für dich.",
     erledigt: "Noch keine beantworteten Karten in den letzten 14 Tagen.",
     freigaben: "Keine Freigaben in den letzten 14 Tagen." }[filter]);

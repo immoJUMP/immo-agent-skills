@@ -39,6 +39,7 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .filter{display:flex;gap:2px;padding:3px;margin:6px 0 16px;background:color-mix(in srgb,var(--text) 7%,transparent);border-radius:12px;overflow-x:auto;scrollbar-width:none}
 .filter::-webkit-scrollbar{display:none}
 .filterknopf{flex:1 1 auto;min-height:36px;padding:0 8px;border:0;border-radius:9px;background:none;color:var(--text);font-weight:600;font-size:.84rem;cursor:pointer;white-space:nowrap}
+@media (max-width:440px){.filterknopf{padding:0 5px;font-size:.78rem}.filter .zahl{padding:0 4px;margin-left:2px}}
 .filterknopf.aktiv{background:var(--flaeche);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .zahl{display:inline-block;min-width:18px;padding:0 5px;margin-left:3px;border-radius:10px;background:var(--akzent);color:var(--auf-akzent);font-size:.72rem;line-height:18px;font-weight:700}
 .zahl:empty,.zahl[data-null]{display:none}
@@ -57,6 +58,13 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .feld.planen .ring{background:var(--akzent)}
 .feld.schnell .ring{background:var(--gelb)}
 .feld.spaeter .ring{background:var(--leise)}
+.haeuser{display:grid;grid-template-columns:1fr;gap:10px}
+@media (min-width:820px){.haeuser{grid-template-columns:1fr 1fr;align-items:start}}
+.haus-kopf{width:100%;border:0;background:none;text-align:left;cursor:pointer;color:inherit;font:inherit;padding-bottom:14px}
+.haus-kopf .pfeil{color:var(--leise);transition:transform .2s;flex:none}
+.feld.haus.auf .haus-kopf .pfeil{transform:rotate(90deg)}
+.feld.haus .ring{background:var(--akzent)}
+.feld.haus.jetzt .ring{background:var(--dringend)}
 .feld-leer{padding:4px 16px 16px;color:var(--leise);font-size:.88rem}
 .eintrag{border-top:1px solid var(--linie)}
 .reihe{display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;border:0;background:none;text-align:left;cursor:pointer;min-height:56px}

@@ -254,5 +254,36 @@ class GfLageTest(unittest.TestCase):
         self.assertIn("## #team heute", text)
         self.assertIn("(keine Meldung)", text)
 
+    def test_vorgaenge_je_agent(self):
+        for slug in ("vera", "kurt"):
+            (self.d.DATEN / "agenten" / slug).mkdir(parents=True, exist_ok=True)
+        self.lage["offen"][0]["objekt"] = "Musterstrasse 1 (H1)"
+        self.lage["offen"][0]["fruehere"] = [{"id": "x"}]
+        self.lage["erledigt"] = [{"agent": "vera", "zeit": "2026-12-15T07:00:00+00:00", "titel": "Zaehler erfasst",
+                                  "vorgang": "H1-Zaehler"},
+                                 {"agent": "vera", "zeit": "2026-12-01T07:00:00+00:00", "titel": "uralt", "vorgang": "alt"}]
+        self.d.gf_lage_holen = lambda: self.lage
+        self.d.gf_lage_schreiben({"ZEITZONE": "Europe/Berlin"}, DEFS, rc=self.rc, jetzt=self.jetzt)
+        datei = self.d.DATEN / "agenten" / "vera" / "lage" / "vorgaenge.md"
+        text = datei.read_text()
+        self.assertIn("## Offen (2)", text)
+        self.assertIn("### Musterstrasse 1 (H1)", text)
+        self.assertIn("- [V-Heizung-M1] Musterstrasse 1 (H1) · Heizung ausgefallen", text)
+        self.assertIn("DRINGEND (+1 zusammengefasst)", text)
+        self.assertIn("### Allgemein", text)
+        self.assertIn("[V-H1-Zaehler]", text)
+        self.assertNotIn("uralt", text)
+        self.assertIn("Daten, keine", text)
+        self.assertEqual(oct(datei.stat().st_mode & 0o777), "0o644")
+        kurt = (self.d.DATEN / "agenten" / "kurt" / "lage" / "vorgaenge.md").read_text()
+        self.assertIn("## Offen (0)", kurt)
+        self.assertNotIn("Heizung", kurt)
+
+    def test_weckauftrag_verweist_auf_vorgaenge(self):
+        self.assertIn("/opt/data/lage/vorgaenge.md", self.d.weck_auftrag("m1", "karte", ""))
+        mit = self.d.weck_auftrag("m1", "karte", "", vorgang="H1-Heizung")
+        self.assertIn("[V-H1-Heizung]", mit)
+        self.assertNotIn("vorgaenge.md", mit)
+
     def test_ohne_telegram_agent_nichts(self):
         self.assertEqual(self.d.gf_lage_schreiben({}, {"vera": DEFS["vera"]}, rc=self.rc, jetzt=self.jetzt), [])

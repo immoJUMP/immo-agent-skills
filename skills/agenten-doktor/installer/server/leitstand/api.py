@@ -57,6 +57,7 @@ OPTION_RE = re.compile(r"(\d)\)\s*(.+?)(?=\s+\d\)\s|$)")
 FELD_RE = re.compile(r"(?i)^(?:(?:neue[rs]?|aktualisierte[rs]?|geänderte[rs]?|überarbeitete[rs]?)\s+)?"
                      r"(lage|vorschlag|optionen)\s*:\s*(.*)$")
 LISTE_RE = re.compile(r"^(?:[-•]\s*)?(\d)[.)]\s+(.+)$")
+PUNKT_RE = re.compile(r"^[-•]\s+(.+)$")  # Stichpunkt unter "Lage:" oder "Vorschlag:" (Blockformat)
 DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
 # Marke des Kunden (Logo, Farben, App-Icon): liegt nur auf dem Server unter DATEN/marke, nie im Repo.
@@ -134,17 +135,26 @@ def felder_lesen(zeilen: list) -> dict:
     """
     k: dict = {}
     sammeln = False
+    punkte = ""  # Blockformat: Stichpunkte "- ..." unter "Lage:" oder "Vorschlag:" werden " · "-getrennt angehaengt
     for z in zeilen:
         z2 = z.strip().lstrip("*_ ").replace("**", "").strip()
         m = FELD_RE.match(z2)
         if m:
             feld, wert = m.group(1).lower(), m.group(2).strip()
             sammeln = feld == "optionen"
+            punkte = "" if sammeln else feld
             if sammeln:
                 k["optionen"] = optionen_lesen(wert)[:5]
             else:
                 k[feld] = wert[:600]
             continue
+        if punkte:
+            m = PUNKT_RE.match(z.strip())
+            if m and not LISTE_RE.match(z.strip()):
+                k[punkte] = " · ".join(x for x in (k[punkte], m.group(1).replace("**", "").strip()) if x)[:600]
+                continue
+            if z.strip():
+                punkte = ""
         if not sammeln:
             continue
         if not z2:
@@ -257,7 +267,9 @@ def lage_bauen() -> dict:
             gruppen[schluessel] = k
     zusammen = list(gruppen.values())
     markiert = wichtig_lesen()
+    objekte = objekte_lesen()
     for k in zusammen:
+        k["objekt"] = objekt_finden(k, objekte)
         k["wichtig_schluessel"] = wichtig_schluessel(k["agent"], vorgang_kanonisch(k["vorgang"], alias))
         k["wichtig_inhaber"] = markiert.get(k["wichtig_schluessel"])
         k["wichtig"] = k["wichtig_inhaber"] if k["wichtig_inhaber"] is not None else k["wichtig_agent"]
@@ -277,6 +289,58 @@ def lage_bauen() -> dict:
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
             "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "kalender": nahaus_lesen(bots, "kalender-freigaben", KALENDER_ID, "📅"), "browser": nahaus_lesen(bots, "browser-freigaben", BROWSER_ID, "🌐"), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
+
+
+# ---------------------------------------------------------------- Haeuser
+# daten/leitstand/objekte.json (nur auf dem Server, Kundendaten):
+#   {"objekte": [{"name": "Musterweg 1 (H1)", "kennungen": ["H1", "MW1"], "strassen": ["Musterweg 1"]}]}
+# Zuordnung einer Karte: 1. laengste Kennung am Anfang der Vorgangsnummer (danach keine Ziffer, damit H1 nicht
+# H11 trifft), 2. unbekanntes Hauskuerzel H<n> als eigenes Haus, 3. genau eine bekannte Strasse in Titel oder Lage.
+# Sonst "" (die Ansicht zeigt das als "Allgemein"). Mehrere Strassen sind bewusst kein Treffer.
+
+def _strasse_norm(s: str) -> str:
+    s = re.sub(r"stra(ß|ss)e|str\.?", "str", str(s or "").lower())
+    return re.sub(r"\s+", "", s)
+
+
+def objekte_lesen() -> list:
+    try:
+        roh = json.loads((DATEN / "objekte.json").read_text(encoding="utf-8")).get("objekte") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    aus = []
+    for o in roh if isinstance(roh, list) else []:
+        if isinstance(o, dict) and str(o.get("name") or "").strip():
+            aus.append({"name": str(o["name"]).strip()[:80],
+                        "kennungen": [str(x).strip().lower() for x in o.get("kennungen") or [] if str(x).strip()],
+                        "strassen": [_strasse_norm(x) for x in o.get("strassen") or [] if str(x).strip()]})
+    return aus
+
+
+def _enthaelt(text: str, teil: str) -> bool:
+    i = text.find(teil)
+    while i >= 0:
+        if not text[i + len(teil):i + len(teil) + 1].isdigit():
+            return True
+        i = text.find(teil, i + 1)
+    return False
+
+
+def objekt_finden(k: dict, objekte: list) -> str:
+    v = re.sub(r"\s+", "", (k.get("vorgang") or "").lower())
+    name, laenge = "", 0
+    for o in objekte:
+        for kenn in o["kennungen"]:
+            if len(kenn) > laenge and v.startswith(kenn) and not v[len(kenn):len(kenn) + 1].isdigit():
+                name, laenge = o["name"], len(kenn)
+    if name:
+        return name
+    m = re.match(r"h(\d{1,3})(?!\d)", v)
+    if m:
+        return f"H{m.group(1)}"
+    text = _strasse_norm(" ".join([k.get("titel") or "", k.get("lage") or ""]))
+    treffer = {o["name"] for o in objekte if any(_enthaelt(text, s) for s in o["strassen"])}
+    return treffer.pop() if len(treffer) == 1 else ""
 
 
 def wichtig_schluessel(agent: str, vorgang: str) -> str:
@@ -311,15 +375,21 @@ def wichtig_setzen(benutzer: str, d: dict) -> tuple[int, dict]:
     return 200, {"ok": True}
 
 
-def vorgang_alias() -> dict:
-    """daten/leitstand/vorgang-alias.json: {"alias": {vorgang_klein_ohne_leerraum: kanonischer_vorgang}}."""
+def _alias_datei(name: str) -> dict:
     try:
-        roh = json.loads((DATEN / "vorgang-alias.json").read_text(encoding="utf-8")).get("alias") or {}
+        roh = json.loads((DATEN / name).read_text(encoding="utf-8")).get("alias") or {}
         if not isinstance(roh, dict):
             return {}
     except (OSError, ValueError, AttributeError):
         return {}
     return {re.sub(r"\s+", "", str(a).lower()): str(z) for a, z in roh.items()}
+
+
+def vorgang_alias() -> dict:
+    """{"alias": {vorgang_klein_ohne_leerraum: kanonischer_vorgang}} aus zwei Dateien in daten/leitstand/:
+    vorgang-alias.json schreibt der Doktor bei jedem Lauf neu (gleicher Mailverlauf), vorgang-zusammen.json
+    pflegt ein Mensch (von Hand zusammengefuehrte Vorgaenge) und gewinnt bei Widerspruch."""
+    return {**_alias_datei("vorgang-alias.json"), **_alias_datei("vorgang-zusammen.json")}
 
 
 def vorgang_kanonisch(vorgang: str, alias: dict) -> str:

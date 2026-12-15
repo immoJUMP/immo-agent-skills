@@ -54,6 +54,51 @@ class LeitstandAliasTest(unittest.TestCase):
         (self.daten / "vorgang-alias.json").write_text("kaputt")
         self.assertEqual(self.api.vorgang_alias(), {})
 
+    def test_von_hand_zusammengefuehrt_gewinnt(self):
+        # Der Doktor schreibt vorgang-alias.json bei jedem Lauf neu, die Handdatei bleibt und gewinnt.
+        (self.daten / "vorgang-alias.json").write_text(json.dumps({"alias": {"haus1-w14-vertrag": "H2-Heizung"}}))
+        (self.daten / "vorgang-zusammen.json").write_text(json.dumps({"alias": {"haus1-w14-vertrag": "H1-W14-Mietvertrag"}}))
+        lage = self.api.lage_bauen()
+        self.assertEqual((len(lage["offen"]), lage["doppelt_zusammengefasst"]), (2, 1))
+        self.assertEqual(sorted(k["id"] for k in lage["offen"]), ["k2", "k3"])
+
+
+class HausZuordnungTest(unittest.TestCase):
+    def setUp(self):
+        self.daten = Path(tempfile.mkdtemp())
+        os.environ.update(LEITSTAND_DATEN=str(self.daten), INHABER_BENUTZER="inhaber")
+        spec = importlib.util.spec_from_file_location("leitstand_api_haus", API)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        (self.daten / "objekte.json").write_text(json.dumps({"objekte": [
+            {"name": "Musterweg 1 (H1)", "kennungen": ["H1", "MW1"], "strassen": ["Musterweg 1"]},
+            {"name": "Musterweg 11 (H11)", "kennungen": ["H11"], "strassen": ["Musterweg 11"]},
+            {"name": "Beispielstraße 4", "kennungen": ["BS4"], "strassen": ["Beispielstraße 4"]}]}))
+        self.objekte = self.api.objekte_lesen()
+
+    def haus(self, vorgang, titel="", lage=""):
+        return self.api.objekt_finden({"vorgang": vorgang, "titel": titel, "lage": lage}, self.objekte)
+
+    def test_kennung_am_anfang(self):
+        self.assertEqual(self.haus("H1-W4-Zaehler"), "Musterweg 1 (H1)")
+        self.assertEqual(self.haus("H11W16-Mailadresse"), "Musterweg 11 (H11)")  # H1 trifft H11 nicht
+        self.assertEqual(self.haus("mw1-Reinigung"), "Musterweg 1 (H1)")
+        self.assertEqual(self.haus("BS4-NK2025"), "Beispielstraße 4")
+
+    def test_unbekanntes_hauskuerzel_eigenes_haus(self):
+        self.assertEqual(self.haus("H9-Heizung"), "H9")
+
+    def test_strasse_im_titel_nur_eindeutig(self):
+        self.assertEqual(self.haus("141", "Heizung Beispielstr. 4, 1. OG"), "Beispielstraße 4")
+        self.assertEqual(self.haus("152", "Rohr Musterweg 11"), "Musterweg 11 (H11)")  # Musterweg 1 trifft nicht
+        self.assertEqual(self.haus("Gaswechsel", "Zaehler Musterweg 1 und Beispielstraße 4"), "")
+        self.assertEqual(self.haus("Amazon-Passkey", "Neuer Passkey"), "")
+
+    def test_ohne_datei_nur_hauskuerzel(self):
+        (self.daten / "objekte.json").write_text("kaputt")
+        self.assertEqual(self.api.objekte_lesen(), [])
+        self.assertEqual(self.api.objekt_finden({"vorgang": "H3-Wasser"}, []), "H3")
+
 
 if __name__ == "__main__":
     unittest.main()

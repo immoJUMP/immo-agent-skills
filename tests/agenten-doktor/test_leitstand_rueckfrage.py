@@ -124,6 +124,17 @@ class LeitstandRueckfrageTest(unittest.TestCase):
         felder = self.api.felder_lesen(["Optionen: 1) Firma A für 2.400 € 2) Firma B"])
         self.assertEqual([o["text"] for o in felder["optionen"]], ["Firma A für 2.400 €", "Firma B"])
 
+    def test_blockformat_mit_stichpunkten(self):
+        k = self.api.karte_lesen("🟡 ENTSCHEIDUNG [V-H6-Heizung] Techniker nicht gekommen\n🏠 Musterweg 1 (H6), DG\n"
+                                 "Lage:\n- Anruf 17:54, Techniker fehlt\n- **CO-Wert** 2008 ppm\n"
+                                 "Vorschlag:\n- Fachbetrieb anrufen\n- dann Mieterin zurueckrufen\n"
+                                 "Optionen:\n1) So machen\n2) Kollege ruft an")
+        self.assertEqual(k["lage"], "Anruf 17:54, Techniker fehlt · CO-Wert 2008 ppm")
+        self.assertEqual(k["vorschlag"], "Fachbetrieb anrufen · dann Mieterin zurueckrufen")
+        self.assertEqual([o["text"] for o in k["optionen"]], ["So machen", "Kollege ruft an"])
+        alt = self.api.karte_lesen("🟡 ENTSCHEIDUNG [V-1] T\nLage: a · b\nVorschlag: c\nOptionen: 1) x 2) y")
+        self.assertEqual((alt["lage"], alt["vorschlag"], len(alt["optionen"])), ("a · b", "c", 2))
+
     def test_fliesstext_mit_nummern_ist_keine_option(self):
         felder = self.api.felder_lesen(["Ich habe 2) Rechnungen geprüft.", "1) Das war alles."])
         self.assertNotIn("optionen", felder)
