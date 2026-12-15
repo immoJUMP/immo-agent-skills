@@ -4,6 +4,7 @@ Gegen einen falschen Google-Server (Drive, Kalender, Token). Lauf: python3 -m un
 """
 import base64
 import json
+import re
 import os
 import socket
 import subprocess
@@ -119,6 +120,9 @@ class FalschesGoogle(BaseHTTPRequestHandler):
             return self._json(200, {"access_token": "google-zugriff", "expires_in": 3600})
         if self.path.startswith("/calendar/v3/calendars/primary/events"):
             d = json.loads(koerper)
+            muster = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})"
+            if not all(re.fullmatch(muster, d[k]["dateTime"]) for k in ("start", "end")):  # wie Google: RFC 3339 mit Sekunden
+                return self._json(400, {"error": {"code": 400, "message": "Bad Request"}})
             if d["id"] in FalschesGoogle.termine:
                 return self._json(409, {"error": {"code": 409, "message": "The requested identifier already exists."}})
             FalschesGoogle.termine[d["id"]] = d

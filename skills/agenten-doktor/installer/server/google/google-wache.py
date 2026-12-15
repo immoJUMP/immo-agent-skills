@@ -364,6 +364,11 @@ def _zeit(wert, feld: str) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=ZoneInfo(ZONE))
 
 
+def _rfc3339(wert: str) -> str:
+    """Google verlangt RFC 3339 mit Sekunden und Versatz (2026-12-18T09:30:00+01:00), sonst 400."""
+    return _zeit(wert, "zeit").isoformat(timespec="seconds")
+
+
 def kalender_termine(von: str | None, bis: str | None, q: str | None) -> dict:
     jetzt = datetime.now(timezone.utc)
     t_von = _zeit(von, "von") if von else jetzt - timedelta(days=1)
@@ -544,7 +549,8 @@ class Freigaben:
             protokoll(agent, "termin-freigabe", 409, x.grund, fid)
             return "verfallen", f"Nicht angelegt: {x.text}"
         koerper = {"id": termin_id(fid, str(o["pruefsumme"])), "summary": neu["titel"],
-                   "start": {"dateTime": neu["beginn"], "timeZone": ZONE}, "end": {"dateTime": neu["ende"], "timeZone": ZONE},
+                   "start": {"dateTime": _rfc3339(neu["beginn"]), "timeZone": ZONE},
+                   "end": {"dateTime": _rfc3339(neu["ende"]), "timeZone": ZONE},
                    "guestsCanInviteOthers": False, "guestsCanModify": False}
         if neu["ort"]:
             koerper["location"] = neu["ort"]
