@@ -177,3 +177,23 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .schritte{margin:.4rem 0 .6rem 1.2rem;padding:0}
 .schritte li{margin:.15rem 0}
 img.bildschirm{display:block;width:100%;max-width:640px;margin:.5rem 0;border:1px solid rgba(0,0,0,.12);border-radius:8px}
+
+/* Team: Profile aller Agenten (nur lesen) */
+.profile{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.profil{background:var(--flaeche);border-radius:var(--radius);box-shadow:var(--schatten);padding:16px}
+.profil-kopf{display:flex;gap:14px;align-items:center}
+.avatar{width:72px;height:72px;border-radius:50%;flex:none;background:var(--akzent-hell)}
+.profil-titel{min-width:0}
+.profil h3{margin:0;font-size:1.05rem;font-weight:700}
+.profil .rolle{margin:1px 0 0;color:var(--akzent);font-weight:600;font-size:.9rem}
+.profil .ort,.profil .live{margin:4px 0 0;color:var(--leise);font-size:.78rem}
+.profil .live a{color:var(--akzent);font-weight:600;text-decoration:none}
+.profil .wo{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:600;font-size:.7rem;background:var(--akzent-hell);color:var(--akzent)}
+.profil .wo.server{background:var(--akzent);color:var(--auf-akzent)}
+.profil .identitaet{margin:12px 0 0;font-size:.9rem;line-height:1.45}
+.profil details{margin-top:10px}
+.profil h4{margin:12px 0 4px;font-size:.78rem;text-transform:none;color:var(--leise);font-weight:600}
+.profil ul{margin:0;padding-left:18px;font-size:.86rem;line-height:1.45}
+.profil .fuss{margin:10px 0 0;color:var(--leise);font-size:.72rem}
+.profil .mehr>:not(summary){margin-left:12px;margin-right:12px}
+.profil .mehr[open]{padding-bottom:12px}

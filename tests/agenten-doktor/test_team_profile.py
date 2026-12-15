@@ -1,0 +1,160 @@
+"""Team-Profile fuer den Leitstand: Doktor baut team.json aus dem Wissens-Repo, der Leitstand liefert sie nur lesend aus.
+Dazu die App-Dateien (Manifest, Symbole), die ohne Anmeldung abrufbar sein muessen.
+
+Lauf: python3 -m unittest discover -s tests/agenten-doktor  (Doktor-Teil braucht PyYAML, laeuft auf dem Server)
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+try:
+    import yaml  # noqa: F401
+    HAT_YAML = True
+except ImportError:
+    HAT_YAML = False
+
+REPO = Path(__file__).resolve().parents[2]
+PFAD = os.environ.get("DOKTOR_PFAD") or str(REPO / "skills/agenten-doktor/installer/server/bin/doktor")
+API = REPO / "skills/agenten-doktor/installer/server/leitstand/api.py"
+CADDY = REPO / "skills/agenten-doktor/installer/server/caddy"
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>'
+
+
+def doktor_laden(basis: Path):
+    os.environ["AGENTEN_BASIS"] = str(basis)
+    loader = importlib.machinery.SourceFileLoader("doktor_team", PFAD)
+    spec = importlib.util.spec_from_loader("doktor_team", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class TeamProfileTest(unittest.TestCase):
+    def setUp(self):
+        self.d = doktor_laden(Path(tempfile.mkdtemp()))
+        w = self.d.WISSEN
+        a = w / "agenten" / "anna"
+        (a / "skills" / "post-sortieren").mkdir(parents=True)
+        (a / "rolle.md").write_text("# Anna, Mieterservice\n\nDu bist Anna und\nbeantwortest Mieteranfragen.\n\n## Arbeitsweise\nx\n")
+        (a / "rechte.yaml").write_text('lesen: ["team/**", "agenten/anna/**"]\nvorschlagen: ["agenten/anna/wissen/**"]\n'
+                                       'nahaus_schreiben: [nahaus_post_api_v2_tasks]\ngoogle: [kalender-vorschlagen]\n')
+        (a / "skills" / "post-sortieren" / "SKILL.md").write_text(
+            "---\nname: post-sortieren\ndescription: Sortiert die Post nach Dringlichkeit. Zweiter Satz.\n---\n")
+        s = w / "team" / "steckbriefe"
+        (s / "bilder").mkdir(parents=True)
+        (s / "anna.yaml").write_text("nachname: Muster\nprinzipien: [\"Erst lesen, dann handeln\"]\n")
+        (s / "bilder" / "anna.svg").write_text(SVG)
+        (a / "skills" / "lang-pruefen").mkdir()
+        (a / "skills" / "lang-pruefen" / "SKILL.md").write_text("---\ndescription: " + "Wort " * 60 + "\n---\n")
+        (s / "otto.yaml").write_text("nr: 1\nname: Otto\nrolle: Controlling\nwo_text: Claude, täglich 08:40\n"
+                                     "identitaet: >-\n  Otto prüft\n  Zahlen.\nskills: [Monatsbericht]\n"
+                                     "rechte: {liest: [Konten], darf_selbst: [Bericht senden]}\n")
+        (s / "bilder" / "otto.svg").write_text('<svg><script>alert(1)</script></svg>')
+        (s / "kaputt.yaml").write_text("name: [")
+        (s / "Boese..yaml").write_text("name: X\nrolle: Y\n")
+        self.defs = {"anna": {"name": "Anna", "rolle": "Mieterservice", "werkzeuge": ["gmail", "nahaus", "fallbuch"],
+                              "rocketchat": {"raum": "verwaltung", "weitere_raeume": ["team"]}}}
+
+    def test_profile_aus_repo_und_steckbrief(self):
+        liste = self.d.team_profile(self.defs)
+        self.assertEqual([x["slug"] for x in liste], ["otto", "anna"])  # nr vor alphabetisch
+        p = {x["slug"]: x for x in liste}
+        self.assertEqual(set(p), {"anna", "otto"})  # kaputter und ungueltiger Steckbrief fehlen nur
+        anna = p["anna"]
+        self.assertEqual((anna["wo"], anna["nachname"], anna["rolle"]), ("server", "Muster", "Mieterservice"))
+        self.assertEqual(anna["identitaet"], "Du bist Anna und beantwortest Mieteranfragen.")
+        self.assertEqual(anna["skills"][1], {"name": "Post sortieren", "text": "Sortiert die Post nach Dringlichkeit."})
+        self.assertEqual(anna["skills"][0]["name"], "Lang prüfen")
+        self.assertTrue(anna["skills"][0]["text"].endswith("Wort …"))
+        self.assertLessEqual(len(anna["skills"][0]["text"]), 152)
+        self.assertIn("#verwaltung", anna["wo_text"])
+        self.assertIn("Aufgaben in Nahaus anlegen oder ändern", anna["rechte"]["nach_freigabe"])
+        self.assertIn("Termine im Kalender eintragen", anna["rechte"]["nach_freigabe"])
+        self.assertEqual(anna["rechte"]["liest"], ["Team-Wissen und Objekte", "eigene Definition"])
+        self.assertEqual(anna["prinzipien"], ["Erst lesen, dann handeln"])
+        otto = p["otto"]
+        self.assertEqual((otto["wo"], otto["identitaet"]), ("claude", "Otto prüft Zahlen."))
+        self.assertEqual(otto["rechte"]["darf_selbst"], ["Bericht senden"])
+
+    def test_schreiben_filtert_unsichere_bilder(self):
+        self.assertEqual(self.d.team_profile_schreiben(self.defs), 2)
+        ziel = self.d.DATEN / "leitstand"
+        p = {x["slug"]: x for x in json.loads((ziel / "team.json").read_text())["agenten"]}
+        self.assertEqual(p["anna"]["bild"], "/team/anna.svg")
+        self.assertEqual(p["otto"]["bild"], "")
+        self.assertTrue((ziel / "team" / "anna.svg").is_file())
+        self.assertFalse((ziel / "team" / "otto.svg").exists())
+
+
+class LeitstandTeamUndAppTest(unittest.TestCase):
+    def setUp(self):
+        self.daten = Path(tempfile.mkdtemp())
+        os.environ.update(LEITSTAND_DATEN=str(self.daten), INHABER_BENUTZER="inhaber", LEITSTAND_SITE=str(API.parent / "site"),
+                          LEITSTAND_RC_USER_ID="", LEITSTAND_RC_TOKEN="")
+        spec = importlib.util.spec_from_file_location("leitstand_api_team", API)
+        self.api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.api)
+        (self.daten / "team").mkdir()
+        (self.daten / "team" / "anna.svg").write_text(SVG)
+        (self.daten / "team.json").write_text(json.dumps({"agenten": [{"slug": "anna"}]}))
+        (self.daten / "marke").mkdir()
+        (self.daten / "marke" / "icon.png").write_bytes(b"\x89PNG-allgemein")
+        (self.daten / "marke" / "icon-192.png").write_bytes(b"\x89PNG-192")
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), self.api.Handler)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+
+    def get(self, pfad):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.srv.server_address[1]}{pfad}") as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def test_team_json_und_bild(self):
+        code, _, body = self.get("/api/team")
+        self.assertEqual((code, json.loads(body)["agenten"][0]["slug"]), (200, "anna"))
+        code, kopf, body = self.get("/team/anna.svg")
+        self.assertEqual((code, kopf["Content-Type"]), (200, "image/svg+xml"))
+        self.assertIn("default-src 'none'", kopf["Content-Security-Policy"])
+        for boese in ("/team/../konfig.json", "/team/anna.svg.json", "/team/Anna.svg", "/team/x%2F..%2Fkonfig.svg"):
+            self.assertNotEqual(self.get(boese)[0], 200, boese)
+
+    def test_team_ohne_datei_leer(self):
+        (self.daten / "team.json").unlink()
+        self.assertEqual(json.loads(self.get("/api/team")[2]), {"agenten": []})
+
+    def test_manifest_und_symbole(self):
+        code, kopf, body = self.get("/manifest.json")  # ohne Marke: allgemeines Manifest aus site/
+        self.assertEqual((code, kopf["Content-Type"]), (200, "application/manifest+json"))
+        self.assertEqual(json.loads(body)["display"], "standalone")
+        (self.daten / "marke" / "manifest.json").write_text('{"name": "Firma Leitstand"}')
+        self.assertEqual(json.loads(self.get("/manifest.json")[2])["name"], "Firma Leitstand")
+        self.assertEqual(self.get("/icon-192.png")[2], b"\x89PNG-192")
+        self.assertEqual(self.get("/apple-touch-icon.png")[2], b"\x89PNG-allgemein")  # Rueckfall auf icon.png
+
+    def test_caddy_gibt_nur_app_dateien_frei(self):
+        frei = "/manifest.json /icon.png /icon-192.png /icon-512.png /icon-maskable.png /apple-touch-icon.png"
+        g = (CADDY / "leitstand-google.caddy").read_text()
+        self.assertIn(f"@app_dateien path {frei}\n", g)
+        self.assertLess(g.index("request_header -X-Leitstand-Benutzer"), g.index("handle @app_dateien"))
+        self.assertLess(g.index("handle @app_dateien"), g.index("forward_auth"))
+        p = (CADDY / "leitstand-passwort.caddy").read_text()
+        self.assertIn(f"@geschuetzt not path {frei}\n", p)
+        self.assertIn("basic_auth @geschuetzt {", p)
+
+
+if __name__ == "__main__":
+    unittest.main()

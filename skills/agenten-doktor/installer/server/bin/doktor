@@ -2159,6 +2159,137 @@ def rocketchat_einrichten(k: dict, defs: dict) -> dict:
     return rci
 
 
+# ---------------------------------------------------------------- Team-Profile fuer den Leitstand
+
+# Steckbriefe liegen im Wissens-Repo unter team/steckbriefe/<slug>.yaml (Bild daneben unter bilder/<slug>.svg).
+# Server-Agenten: Identitaet aus rolle.md, Skills, Werkzeuge und Rechte aus agent.yaml und rechte.yaml; der Steckbrief
+# liefert nur Nachname und Prinzipien. Agenten, die noch nicht umgezogen sind (wo: claude), stehen ganz im Steckbrief.
+# Ein Fakt, ein Ort: Der Leitstand zeigt nur, was hier erzeugt wird, und kann nichts bearbeiten.
+WERKZEUG_TEXT = {"gmail": "Postfach (über die Postfach-Wache)", "nahaus": "Nahaus (über die Nahaus-Wache)",
+                 "nahaus-browser": "Nahaus-Weboberfläche (über die Browser-Wache)", "drive": "Google Drive (freigegebene Ordner)",
+                 "kalender": "Google-Kalender", "veroeffentlichen": "Dashboards", "vorschlag": "Vorschläge für Wissen und Regeln",
+                 "fallbuch": "Fallbuch", "mietjump": "MietJUMP", "telegram": "Telegram (nur der Eigentümer)"}
+PFAD_TEXT = [("geschaeftsfuehrung/", "Geschäftsführung (Ziele, Finanzen, Strategie)"), ("betrieb/", "Betriebslogbuch"),
+             ("team/objekte", "Objektdaten"), ("team/", "Team-Wissen und Objekte"), ("agenten/*", "Definitionen aller Agenten")]
+SLUG_OK = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+
+
+def _pfad_text(pfad: str, slug: str) -> str:
+    if pfad.startswith(f"agenten/{slug}/"):
+        rest = pfad[len(f"agenten/{slug}/"):].rstrip("*/") or "alles"
+        return {"alles": "eigene Definition", "wissen": "eigenes Wissen", "beispiele": "eigene Beispiele",
+                "testfragen.yaml": "eigene Testfragen"}.get(rest, f"eigene Dateien ({rest})")
+    if pfad.startswith("agenten/**") or pfad == "agenten/":
+        return "Definitionen aller Agenten"
+    return next((t for pre, t in PFAD_TEXT if pfad.startswith(pre.rstrip("*"))), pfad)
+
+
+def _absatz(text: str) -> str:
+    """Erster Absatz nach der Ueberschrift, Zeilen zusammengezogen."""
+    teile = [t.strip() for t in re.split(r"\n\s*\n", text) if t.strip() and not t.strip().startswith("#")]
+    return " ".join(teile[0].split()) if teile else ""
+
+
+def _skills(ordner: Path) -> list:
+    aus = []
+    for f in sorted(ordner.glob("*/SKILL.md")):
+        kopf = f.read_text(encoding="utf-8")[:3000]
+        m = re.search(r"^description:\s*(.+)$", kopf, re.M)
+        text = (m.group(1).strip().strip("\"'") if m else "")
+        text = re.split(r"(?<=[.!?])\s", text)[0] if text else ""
+        if len(text) > 150:
+            text = text[:150].rsplit(" ", 1)[0].rstrip(",;:(") + " …"
+        name = f.parent.name.replace("-", " ").capitalize()
+        for alt, neu in (("oeffentlich", "öffentlich"), ("ueberblick", "überblick"), ("pruef", "prüf"), ("aender", "änder")):
+            name = name.replace(alt, neu)
+        aus.append({"name": name, "text": text})
+    return aus
+
+
+def _liste(x) -> list:
+    return [str(i).strip() for i in (x or []) if str(i).strip()][:12] if isinstance(x, list) else []
+
+
+def team_profile(defs: dict) -> list:
+    ordner = WISSEN / "team" / "steckbriefe"
+    briefe = {}
+    for f in sorted(ordner.glob("*.yaml")) if ordner.is_dir() else []:
+        try:
+            d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue  # ein kaputter Steckbrief fehlt nur auf der Team-Seite, kein Logbuch alle zwei Minuten
+        if isinstance(d, dict) and SLUG_OK.match(f.stem):
+            briefe[f.stem] = d
+    profile = []
+    def nr(x):  # Reihenfolge aus dem Steckbrief (Feld nr, z. B. wie im Organigramm), sonst alphabetisch dahinter
+        try:
+            return int(briefe.get(x, {}).get("nr", 999))
+        except (TypeError, ValueError):
+            return 999
+    for slug in sorted(set(briefe) | set(defs), key=lambda x: (nr(x), x)):
+        b = briefe.get(slug, {})
+        p = {"slug": slug, "name": str(b.get("name") or (defs.get(slug) or {}).get("name") or slug.capitalize()),
+             "nachname": str(b.get("nachname") or ""), "rolle": str(b.get("rolle") or ""),
+             "identitaet": " ".join(str(b.get("identitaet") or "").split()), "prinzipien": _liste(b.get("prinzipien")),
+             "skills": [{"name": s, "text": ""} for s in _liste(b.get("skills"))], "werkzeuge": _liste(b.get("werkzeuge")),
+             "rechte": {k_: _liste((b.get("rechte") or {}).get(k_)) for k_ in ("liest", "schlaegt_vor", "nach_freigabe", "darf_selbst")},
+             "wo": "claude", "wo_text": str(b.get("wo_text") or "Claude auf dem Agenten-Mac"), "quelle": str(b.get("quelle") or ""),
+             "bild": f"/team/{slug}.svg" if (ordner / "bilder" / f"{slug}.svg").is_file() else ""}
+        d = defs.get(slug)
+        if d:  # Server-Agent: was im Wissens-Repo als Definition steht, gilt
+            a = WISSEN / "agenten" / slug
+            r = {}
+            try:
+                r = yaml.safe_load((a / "rechte.yaml").read_text(encoding="utf-8")) or {}
+            except (OSError, yaml.YAMLError):
+                pass
+            wz = [w for w in (d.get("werkzeuge") or []) if isinstance(w, str)] + (["telegram"] if d.get("telegram") else [])
+            raeume = [(d.get("rocketchat") or {}).get("raum") or slug] + list((d.get("rocketchat") or {}).get("weitere_raeume") or [])
+            nach = []
+            if "gmail" in wz and d.get("postfach_entwuerfe", True) is not False:  # false: nur Karten, keine Entwuerfe
+                nach.append("Mailentwürfe an Mieter")
+            if r.get("nahaus_schreiben"):
+                nach.append("Aufgaben in Nahaus anlegen oder ändern")
+            if "nahaus-browser" in wz:
+                nach.append("Schritte in der Nahaus-Weboberfläche")
+            if "kalender-vorschlagen" in (r.get("google") or []):
+                nach.append("Termine im Kalender eintragen")
+            selbst = (["Labels im Postfach setzen"] if "gmail" in wz else []) + (["Fallbuch führen"] if "fallbuch" in wz else []) \
+                + (["Dashboards veröffentlichen"] if "veroeffentlichen" in wz else [])
+            p.update({"rolle": str(d.get("rolle") or p["rolle"]), "wo": "server",
+                      "wo_text": "Server, Team-Chat " + ", ".join("#" + x for x in raeume),
+                      "skills": _skills(a / "skills") or p["skills"],
+                      "werkzeuge": [WERKZEUG_TEXT.get(w, w) for w in wz],
+                      "rechte": {"liest": list(dict.fromkeys(_pfad_text(x, slug) for x in _liste(r.get("lesen")))),
+                                 "schlaegt_vor": list(dict.fromkeys(_pfad_text(x, slug) for x in _liste(r.get("vorschlagen")))),
+                                 "nach_freigabe": nach, "darf_selbst": selbst},
+                      "quelle": "Wissens-Repo: agent.yaml, rolle.md, rechte.yaml, skills/"})
+            try:
+                p["identitaet"] = _absatz((a / "rolle.md").read_text(encoding="utf-8")) or p["identitaet"]
+            except OSError:
+                pass
+        if p["rolle"]:
+            profile.append(p)
+    return profile
+
+
+def team_profile_schreiben(defs: dict) -> int:
+    """daten/leitstand/team.json und die Bilder unter daten/leitstand/team/ (nur lesen im Leitstand)."""
+    profile = team_profile(defs)
+    ziel = DATEN / "leitstand" / "team"
+    ziel.mkdir(parents=True, exist_ok=True)
+    for p in profile:
+        quelle = WISSEN / "team" / "steckbriefe" / "bilder" / f"{p['slug']}.svg"
+        if p["bild"] and symlink_frei(quelle.parent) and not quelle.is_symlink():
+            daten = quelle.read_bytes()
+            if len(daten) < 200_000 and not re.search(rb"<script|<foreignobject|\son[a-z]+\s*=|javascript:|<image|href=\"http", daten, re.I):
+                sicher_schreiben(ziel / f"{p['slug']}.svg", daten)
+            else:
+                p["bild"] = ""
+    sicher_schreiben(DATEN / "leitstand" / "team.json", json.dumps({"agenten": profile}, ensure_ascii=False, indent=1))
+    return len(profile)
+
+
 def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:
     """Konfiguration (Agenten, Raeume) fuer den Leitstand und sein Rocket.Chat-Token (als Eigentuemer).
     Antworten aus dem Leitstand erscheinen im Chat als Nachricht des Eigentuemers."""
@@ -2172,6 +2303,10 @@ def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:
                        "raum": b["raum"], "rid": rid, "user_id": b["user_id"]}
     sicher_schreiben(DATEN / "leitstand" / "konfig.json", json.dumps(
         {"domain": k.get("DOMAIN", ""), "firma": k.get("FIRMA", ""), "bots": bots}, ensure_ascii=False, indent=1))
+    try:
+        team_profile_schreiben(defs)
+    except Exception as e:  # noqa: BLE001  Profile duerfen das Ausrollen nie blockieren
+        logbuch("Team-Profile nicht geschrieben", [str(e)[:300]], "warnung")
     besitz_setzen(DATEN / "leitstand", 65534)
     g = geheim()
     try:

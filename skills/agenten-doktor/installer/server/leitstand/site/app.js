@@ -556,6 +556,7 @@ function zeichnen() {
   document.title = n ? `(${n}) Leitstand` : "Leitstand";
   $(".filterknopf[data-filter=matrix]").textContent = "Priorität";
 
+  if (profile && profile.length) { teamZeichnen(); } else {
   const team = $("#team"); team.textContent = "";
   lage.team.forEach(t => {
     const offen = lage.offen.filter(k => k.agent === t.slug).length;
@@ -566,6 +567,7 @@ function zeichnen() {
     $("a", z).href = lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(t.raum)}` : "#";
     team.append(z);
   });
+  }
 
   const sys = $("#system"); sys.textContent = "";
   const pruef = (lage.status && lage.status.pruefungen) || [];
@@ -582,6 +584,69 @@ function zeichnen() {
   const pruefZeit = lage.status && lage.status.zeit ? ` · Check ${alter(lage.status.zeit)}` : "";
   st.textContent = `${lage.firma || "Agenten-Team"} · Stand ${new Date(lage.stand).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}${pruefZeit}`;
   st.classList.remove("alt");
+}
+
+// Team: Profile aller Agenten (vom Doktor aus dem Wissens-Repo erzeugt). Nur lesen, nichts bearbeiten.
+let profile = null;
+function knoten(tag, klasse, text) {
+  const e = document.createElement(tag); if (klasse) e.className = klasse; if (text != null) e.textContent = text; return e;
+}
+function teamZeichnen() {
+  const team = $("#team"); team.textContent = ""; team.className = "profile";
+  const live = Object.fromEntries(((lage && lage.team) || []).map(t => [t.slug, t]));
+  profile.forEach(p => {
+    const karte = knoten("article", "profil" + (p.wo === "server" ? " server" : ""));
+    const kopf = knoten("div", "profil-kopf");
+    if (p.bild) { const b = knoten("img", "avatar"); b.src = p.bild; b.alt = ""; b.loading = "lazy"; kopf.append(b); }
+    const t = knoten("div", "profil-titel");
+    t.append(knoten("h3", "", [p.name, p.nachname].filter(Boolean).join(" ")), knoten("p", "rolle", p.rolle));
+    const ort = knoten("p", "ort");
+    ort.append(knoten("span", "wo " + p.wo, p.wo === "server" ? "Server" : "Claude"), document.createTextNode(" " + (p.wo_text || "")));
+    t.append(ort);
+    const l = live[p.slug];
+    if (l && lage) {
+      const offen = lage.offen.filter(k => k.agent === p.slug).length;
+      const z = knoten("p", "live", (offen ? `${offen} offen · ` : "") + (l.letzte ? `aktiv ${alter(l.letzte)}` : "noch keine Meldung") + " · ");
+      const a = knoten("a", "", "Chat"); a.target = "_blank"; a.rel = "noopener";
+      a.href = lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(l.raum)}` : "#"; z.append(a); t.append(z);
+    }
+    kopf.append(t); karte.append(kopf);
+    if (p.identitaet) karte.append(knoten("p", "identitaet", p.identitaet));
+    const mehr = knoten("details", "mehr");
+    const sum = knoten("summary"); sum.append(knoten("span", "", "Prinzipien, Skills und Rechte"));
+    sum.insertAdjacentHTML("beforeend", '<svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+    mehr.append(sum);
+    const block = (titel, eintraege) => {
+      if (!eintraege || !eintraege.length) return;
+      mehr.append(knoten("h4", "", titel));
+      const ul = knoten("ul");
+      eintraege.forEach(e => {
+        const li = knoten("li");
+        if (typeof e === "string") li.textContent = e;
+        else { li.append(knoten("b", "", e.name)); if (e.text) li.append(document.createTextNode(": " + e.text)); }
+        ul.append(li);
+      });
+      mehr.append(ul);
+    };
+    block("Prinzipien", p.prinzipien);
+    block("Skills", p.skills);
+    block("Werkzeuge", p.werkzeuge);
+    const r = p.rechte || {};
+    block("Liest", r.liest); block("Schlägt vor", r.schlaegt_vor);
+    block("Darf nach Freigabe im Leitstand", r.nach_freigabe); block("Tut heute selbst", r.darf_selbst);
+    if (p.quelle) mehr.append(knoten("p", "fuss", "Quelle: " + p.quelle));
+    karte.append(mehr);
+    team.append(karte);
+  });
+}
+async function teamLaden() {
+  try {
+    const r = await fetch("/api/team", { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) return;
+    const d = await r.json();
+    profile = d.agenten || [];
+    if (profile.length) teamZeichnen();
+  } catch (e) { /* ohne Profile bleibt die einfache Liste */ }
 }
 
 async function laden(frisch = false) {
@@ -607,6 +672,8 @@ document.querySelectorAll(".filterknopf").forEach(b => b.onclick = () => {
 $("#neu").onclick = () => laden(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) laden(); });
 laden();
+teamLaden();
+if (location.hash === "#team") { const t = $("#tab-team"); if (t) t.click(); }
 setInterval(() => { if (!document.hidden) laden(); }, 30000);
 
 // Anzeigename einer Kennung aus benutzer.json im Leitstand.

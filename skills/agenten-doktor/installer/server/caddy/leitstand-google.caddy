@@ -12,6 +12,12 @@ route {
 		reverse_proxy anmeldung:4180
 	}
 	import konnektor-offen
+	# App-Installation (Chrome, iOS): Manifest und Symbole holt der Browser ohne Anmeldung. Nur diese Dateien,
+	# ohne Koepfe der Anmeldung (oben entfernt), der Leitstand liefert dafuer nur Marke und Manifest.
+	@app_dateien path /manifest.json /icon.png /icon-192.png /icon-512.png /icon-maskable.png /apple-touch-icon.png
+	handle @app_dateien {
+		reverse_proxy leitstand:8080
+	}
 	handle {
 		forward_auth anmeldung:4180 {
 			uri /oauth2/auth

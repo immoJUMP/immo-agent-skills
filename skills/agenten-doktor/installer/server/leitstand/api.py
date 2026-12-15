@@ -69,6 +69,8 @@ PUNKT_RE = re.compile(r"^[-•]\s+(.+)$")  # Stichpunkt unter "Lage:" oder "Vors
 DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
 # Marke des Kunden (Logo, Farben, App-Icon): liegt nur auf dem Server unter DATEN/marke, nie im Repo.
+APP_ICONS = ("/icon-192.png", "/icon-512.png", "/icon-maskable.png", "/apple-touch-icon.png")
+TEAM_BILD = re.compile(r"^/team/([a-z][a-z0-9-]{0,30})\.svg$")
 MARKE = {"/marke.css": ("marke.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml"),
          "/icon.png": ("icon.png", "image/png")}
 WICHTIG_MAX = 500
@@ -609,6 +611,8 @@ class Handler(BaseHTTPRequestHandler):
         body = daten if isinstance(daten, bytes) else json.dumps(daten, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", art)
+        if art.startswith("image/svg"):  # SVG direkt geoeffnet: kein Skript, keine Nachladungen
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -636,6 +640,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self.senden(200, (DATEN / "browser-freigaben" / "bilder" / f"{bid}-{int(n)}.png").read_bytes(), "image/png")
             except OSError:
                 return self.senden(404, {"fehler": "kein Bild"})
+        if pfad == "/api/team":  # Team-Profile, vom Doktor aus dem Wissens-Repo erzeugt; nur lesen
+            try:
+                return self.senden(200, json.loads((DATEN / "team.json").read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                return self.senden(200, {"agenten": []})
+        m = TEAM_BILD.match(pfad)
+        if m:
+            try:
+                return self.senden(200, (DATEN / "team" / f"{m.group(1)}.svg").read_bytes(), "image/svg+xml")
+            except OSError:
+                return self.senden(404, {"fehler": "kein Bild"})
+        if pfad == "/manifest.json":  # Marke des Kunden (Name, Farben) vor dem allgemeinen Manifest; ohne Anmeldung abrufbar
+            for datei in (DATEN / "marke" / "manifest.json", SITE / "manifest.json"):
+                try:
+                    return self.senden(200, datei.read_bytes(), "application/manifest+json")
+                except OSError:
+                    continue
+            return self.senden(404, {"fehler": "fehlt"})
+        if pfad in APP_ICONS:  # App-Symbole in den Groessen fuer Chrome und iOS, sonst das allgemeine icon.png der Marke
+            for datei in (DATEN / "marke" / pfad.lstrip("/"), DATEN / "marke" / "icon.png"):
+                try:
+                    return self.senden(200, datei.read_bytes(), "image/png")
+                except OSError:
+                    continue
+            return self.senden(404, {"fehler": "keine Marke"})
         if pfad in MARKE:
             name, art = MARKE[pfad]
             try:

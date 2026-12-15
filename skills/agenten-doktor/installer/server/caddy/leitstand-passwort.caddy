@@ -1,5 +1,7 @@
 # Leitstand mit Passwort (Basic-Auth). Eingebunden aus dem Caddyfile, wenn LEITSTAND_ANMELDUNG=passwort.
-basic_auth {
+# Manifest und App-Symbole ohne Passwort, damit Chrome und iOS die App installieren koennen.
+@geschuetzt not path /manifest.json /icon.png /icon-192.png /icon-512.png /icon-maskable.png /apple-touch-icon.png
+basic_auth @geschuetzt {
 	{$DASH_BENUTZER} {$DASH_PASS_HASH}
 	{$INHABER_BENUTZER} {$INHABER_PASS_HASH}
 }
