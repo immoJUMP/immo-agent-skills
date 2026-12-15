@@ -250,6 +250,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
         profile += ["--profile", "nahaus"]
     if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
         profile += ["--profile", "google"]
+    if telegram_genutzt():
+        profile += ["--profile", "telegram"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
         profile += ["--profile", "mietjump"]
     cmd = ["docker", "compose", "--project-directory", str(BASIS), "-p", "agenten", *compose_dateien(), *profile, *args]
@@ -857,6 +859,9 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
     })
     if telegram_token(slug, d, g):
         env["TELEGRAM_BOT_TOKEN"] = telegram_token(slug, d, g)
+        # Agenten-Netz ist intern: Telegram nur ueber die Telegram-Weiche (CONNECT nur zu api.telegram.org).
+        env["TELEGRAM_PROXY"] = TELEGRAM_WEICHE
+        env["HERMES_TELEGRAM_DISABLE_FALLBACK_IPS"] = "1"
         if k.get("EIGENTUEMER_TELEGRAM_ID"):
             env["TELEGRAM_ALLOWED_USERS"] = k["EIGENTUEMER_TELEGRAM_ID"]
             env["TELEGRAM_HOME_CHANNEL"] = k["EIGENTUEMER_TELEGRAM_ID"]
@@ -1982,6 +1987,15 @@ def _cron_jobs(slug: str) -> dict:
             elif z.strip().startswith("Schedule:"):
                 aktuell["zeitplan"] = z.split(":", 1)[1].strip()
     return jobs
+
+
+TELEGRAM_WEICHE = "http://telegram:8080"
+
+
+def telegram_genutzt(g: dict | None = None) -> bool:
+    """True, wenn irgendein Telegram-Bot-Token fuer Agenten gesetzt ist (dann laeuft die Telegram-Weiche)."""
+    g = geheim() if g is None else g
+    return any(v and (k == "TELEGRAM_BOT_TOKEN" or k.startswith("TELEGRAM_BOT_TOKEN_")) for k, v in g.items())
 
 
 def telegram_token(slug: str, d: dict, g: dict | None = None) -> str:

@@ -182,6 +182,23 @@ services:
         limits: { memory: 256m }
     networks: [agenten, ausgang]
 
+  telegram:
+    # Telegram-Weiche: einziger Weg der Agenten zu Telegram. CONNECT-Proxy nur zu api.telegram.org:443,
+    # TLS bleibt Ende zu Ende (Weiche sieht keine Tokens, keine Nachrichten). Image fest wie bei Nahaus.
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    profiles: [telegram]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/telegram-weiche.py"]
+    user: "65534:65534"
+    read_only: true
+    volumes:
+      - ./installer/telegram:/app:ro
+    deploy:
+      resources:
+        limits: { memory: 64m }
+    networks: [agenten, ausgang]
+
   google:
     # Google-Wache: haelt einen eigenen Google-Token (drive.readonly, calendar.events), laesst Drive nur lesend in
     # freigegebenen Ordnern durch, Kalender lesen, Termine nur nach Freigabe im Leitstand. Image fest wie bei Nahaus.

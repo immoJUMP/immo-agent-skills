@@ -365,6 +365,15 @@ class AusloeserTest(unittest.TestCase):
         self.assertEqual(self.d.telegram_token("kurt", DEFS["kurt"]), "kurt-bot")
         self.assertEqual(self.d.zustell_ziel(DEFS["kurt"], "kurt"), "telegram")
 
+    def test_telegram_weiche_nur_mit_token(self):
+        self.d.GEHEIM.parent.mkdir(parents=True, exist_ok=True)
+        self.d.GEHEIM.write_text("GMAIL_REFRESH_TOKEN=x\n")
+        self.assertFalse(self.d.telegram_genutzt())
+        self.d.GEHEIM.write_text("TELEGRAM_BOT_TOKEN_MILA=m\n")
+        self.assertTrue(self.d.telegram_genutzt())
+        self.d.GEHEIM.write_text("TELEGRAM_BOT_TOKEN_MILA=\n")
+        self.assertFalse(self.d.telegram_genutzt())
+
     def test_sicher_schreiben_laesst_unveraenderte_datei_stehen(self):
         ziel = self.d.DATEN / "probe" / "config.yaml"
         self.d.sicher_schreiben(ziel, "a: 1\n", 0o640)
