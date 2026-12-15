@@ -135,6 +135,7 @@ services:
       - --authenticated-emails-file=/k/erlaubt.txt
       - --htpasswd-file=/k/htpasswd
       - --display-htpasswd-form=true
+      - --prompt=select_account
       - --cookie-secure=true
       - --cookie-expire=168h
       - --cookie-refresh=1h
