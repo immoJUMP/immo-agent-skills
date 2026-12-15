@@ -1,0 +1,8 @@
+name: statuszeile
+version: 1.0.0
+description: >
+  Zeigt im Team-Chat eine einzige Statuszeile, was der Agent gerade tut ("Lese im Postfach ..."),
+  und loescht sie nach der Antwort. Nur feste Taetigkeiten, nie Argumente, Namen, Betraege oder
+  Suchbegriffe. Gehoert zum Agenten-Doktor, fuer Hermes v0.22.2 geprueft.
+author: Agenten-Doktor
+provides_hooks: []

@@ -44,7 +44,7 @@ HERMES_UID = 10000
 PLUGIN_REPO = "https://github.com/immodigit/hermes-plugin-rocketchat.git"
 PLUGIN_REF = "v1.5.1"
 HERMES_CONFIG_VERSION = 50  # gehoert zu HERMES_IMAGE v0.22.2, bei Update mitziehen
-STANDARD_HERMES_IMAGE = "docker.io/nousresearch/hermes-agent:v0.22.2"
+STANDARD_HERMES_IMAGE = "docker.io/nousresearch/hermes-agent:v0.22.2"  # bei Update auch plugins/statuszeile pruefen (patcht TurnRunner)
 GRUEN, GELB, ROT = "gruen", "gelb", "rot"
 AMPEL = {GRUEN: "🟢", GELB: "🟡", ROT: "🔴"}
 
@@ -509,8 +509,12 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         "stt": {"language": "de", "local": {"language": "de"}},
         "display": {
             "language": "de", "busy_input_mode": "queue", "memory_notifications": "off", "credits_notices": False,
-            "platforms": {"rocketchat": {"tool_progress": "off", "interim_assistant_messages": False,
-                                         "long_running_notifications": True, "busy_ack_detail": False,
+            # Rocket.Chat: eine Statuszeile im Thread, die sich laufend aendert und nach der Antwort
+            # verschwindet. Den Text setzt das Plugin `statuszeile` (feste Taetigkeiten, nie Argumente);
+            # der Hermes-Hinweis bei langen Laeufen ist aus, weil er das aktuelle Werkzeug samt Detail nennt.
+            "platforms": {"rocketchat": {"tool_progress": "all", "tool_progress_grouping": "accumulate",
+                                         "interim_assistant_messages": False,
+                                         "long_running_notifications": False, "busy_ack_detail": False,
                                          "suppress_warning_notifications": True, "cleanup_progress": True},
                           # Telegram ist der Kanal des Eigentuemers: keine Betriebs- und Warnhinweise
                           # (sicherheit.md, Abschnitt Meldungen an den Eigentuemer).
@@ -518,7 +522,7 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
                                        "busy_ack_detail": False, "suppress_warning_notifications": True}},
         },
         "platforms": {"rocketchat": {"gateway_restart_notification": False}},
-        "plugins": {"enabled": ["rocketchat-platform"], "disabled": [],
+        "plugins": {"enabled": ["rocketchat-platform", "statuszeile"], "disabled": [],
                     "entries": {"rocketchat-platform": {"allow_tool_override": False}}},
     }
     if not telegram_token(slug, d):
@@ -883,6 +887,7 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
     (p["vorschlaege"] / "_freigaben").mkdir(exist_ok=True)
     h = p["hermes"]
     vorher = _fingerabdruck(h, ["config.yaml", "SOUL.md", ".env"]) + _ordner_fingerabdruck(p["skills"]) + \
+        _ordner_fingerabdruck(h / "plugins" / "statuszeile") + \
         _fingerabdruck(DATEN / "werkzeug-env", [f"{slug}.env"])
 
     sicher_schreiben(h / "config.yaml", yaml.safe_dump(hermes_config(slug, d, k, rc_info), allow_unicode=True, sort_keys=False), 0o640)
@@ -974,6 +979,11 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         ziel.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(plugin_bereitstellen(), ziel, symlinks=True)
         sicher_schreiben(stempel, PLUGIN_REF)
+    # Statuszeile im Team-Chat (eigenes Plugin, liegt im Installer, gleiche Fassung fuer alle Agenten)
+    statuszeile_quelle = INST / "plugins" / "statuszeile"
+    ordner_angleichen(h / "plugins" / "statuszeile",
+                      {f.relative_to(statuszeile_quelle).as_posix(): f for f in statuszeile_quelle.rglob("*")
+                       if f.is_file() and not f.is_symlink() and "__pycache__" not in f.parts})
     gs = h / "gateway_state.json"
     if not gs.exists() or gs.is_symlink():
         sicher_schreiben(gs, '{"desired_state":"running","gateway_state":"running"}')
@@ -983,6 +993,7 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
     for key in ("hermes", "vorschlaege", "fallbuch", "arbeit", "skills"):
         besitz_setzen(p[key])
     nachher = _fingerabdruck(h, ["config.yaml", "SOUL.md", ".env"]) + _ordner_fingerabdruck(p["skills"]) + \
+        _ordner_fingerabdruck(h / "plugins" / "statuszeile") + \
         _fingerabdruck(DATEN / "werkzeug-env", [f"{slug}.env"])
     return vorher != nachher
 
@@ -3261,6 +3272,8 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((GRUEN, f"{s}: Nahaus", nahaus_rechte_text(defs[s].get("rechte") or {})[:120]))
         if not (hp / "plugins" / "rocketchat-platform" / "plugin.yaml").exists():
             erg.append((ROT, f"{s}: Rocket.Chat-Plugin", "fehlt im Profil, Agent ist im Chat taub"))
+        if not (hp / "plugins" / "statuszeile" / "__init__.py").exists():
+            erg.append((ROT, f"{s}: Statuszeile", "Plugin fehlt, der Chat zeigt dann Hermes' Fortschritt mit Argumenten (doktor abgleich)"))
         envd = lies_env(hp / ".env")
         if not envd.get("ROCKETCHAT_ALLOWED_USERS"):
             erg.append((ROT, f"{s}: Allowlist", "ROCKETCHAT_ALLOWED_USERS leer, Agent antwortet niemandem"))
