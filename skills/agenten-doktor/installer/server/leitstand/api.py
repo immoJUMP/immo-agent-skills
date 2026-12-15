@@ -45,7 +45,7 @@ KALENDER_ID = re.compile(r"^K-[0-9a-f]{10}$")
 ENTWURF_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 ENTWURF_ANZEIGE = 8000  # Zeichen, die der Leitstand zeigt. Laengere Entwuerfe nur in Gmail senden.
 
-KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
+KOPF_RE = re.compile(r"^\s*(🔴|🟡)\s*\**\s*(DRINGEND|ENTSCHEIDUNG)\s*\**\s*(?:[·+,]?\s*(?:⭐\s*)?\**(WICHTIG)\**\s*)?\[\s*V-([^\]\s][^\]]*)\]\s*(.*)$")
 ERWAEHNUNG_RE = re.compile(r"^(?:\s*@[\w.-]+[,:]?)+\s*")
 RUECKFRAGE_HINWEIS = "(Bitte hier im Thread beantworten und noch nichts ausführen. Ich entscheide danach.)"
 OFFEN = ("offen", "rueckfrage", "antwort")
@@ -55,6 +55,10 @@ FELD_RE = re.compile(r"(?i)^(?:(?:neue[rs]?|aktualisierte[rs]?|geänderte[rs]?|�
 LISTE_RE = re.compile(r"^(?:[-•]\s*)?(\d)[.)]\s+(.+)$")
 DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
+# Marke des Kunden (Logo, Farben, App-Icon): liegt nur auf dem Server unter DATEN/marke, nie im Repo.
+MARKE = {"/marke.css": ("marke.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml"),
+         "/icon.png": ("icon.png", "image/png")}
+WICHTIG_MAX = 500
 
 _sperre = threading.Lock()
 _cache: dict = {"zeit": 0.0, "lage": None}
@@ -106,7 +110,8 @@ def karte_lesen(text: str) -> dict | None:
     m = KOPF_RE.match(zeilen[0])
     if not m:
         return None
-    k = {"dringend": m.group(2) == "DRINGEND", "vorgang": m.group(3).strip(), "titel": m.group(4).strip(" *") or "(ohne Titel)",
+    k = {"dringend": m.group(2) == "DRINGEND", "wichtig_agent": bool(m.group(3)), "vorgang": m.group(4).strip(),
+         "titel": m.group(5).strip(" *") or "(ohne Titel)",
          "lage": "", "vorschlag": "", "optionen": []}
     k.update(felder_lesen(zeilen[1:]))
     return k
@@ -242,11 +247,16 @@ def lage_bauen() -> dict:
             haupt = gruppen[schluessel]
             haupt["fruehere"].append({"id": k["id"], "zeit": k["zeit"], "titel": k["titel"]})
             haupt["dringend"] = haupt["dringend"] or k["dringend"]
+            haupt["wichtig_agent"] = haupt["wichtig_agent"] or k["wichtig_agent"]
         else:
             k["fruehere"] = []
             gruppen[schluessel] = k
     zusammen = list(gruppen.values())
+    markiert = wichtig_lesen()
     for k in zusammen:
+        k["wichtig_schluessel"] = wichtig_schluessel(k["agent"], vorgang_kanonisch(k["vorgang"], alias))
+        k["wichtig_inhaber"] = markiert.get(k["wichtig_schluessel"])
+        k["wichtig"] = k["wichtig_inhaber"] if k["wichtig_inhaber"] is not None else k["wichtig_agent"]
         k.setdefault("status", "beantwortet" if k["menschen_antwort"] else "offen")
         k.setdefault("verlauf", [])
     offen = sorted([k for k in zusammen if k["status"] in OFFEN],
@@ -263,6 +273,38 @@ def lage_bauen() -> dict:
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
             "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "kalender": nahaus_lesen(bots, "kalender-freigaben", KALENDER_ID, "📅"), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
+
+
+def wichtig_schluessel(agent: str, vorgang: str) -> str:
+    return f"{agent}:{vorgang}"
+
+
+def wichtig_lesen() -> dict:
+    """Eisenhower-Achse "wichtig", vom Inhaber gesetzt: {"agent:vorgang": true|false}. Fehlt ein Eintrag, gilt die Markierung des Agenten."""
+    try:
+        d = json.loads((DATEN / "wichtig.json").read_text(encoding="utf-8"))
+        return {str(k): bool(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def wichtig_setzen(benutzer: str, d: dict) -> tuple[int, dict]:
+    schluessel, wert = str(d.get("schluessel") or ""), d.get("wichtig")
+    if not re.fullmatch(r"[a-z0-9_-]{1,40}:[^\s]{1,80}", schluessel) or wert not in (True, False, None):
+        return 400, {"fehler": "ungueltige Markierung"}
+    with _sperre:
+        m = wichtig_lesen()
+        if wert is None:
+            m.pop(schluessel, None)
+        else:
+            m[schluessel] = wert
+        m = dict(list(m.items())[-WICHTIG_MAX:])
+        DATEN.mkdir(parents=True, exist_ok=True)
+        tmp = DATEN / "wichtig.json.neu"
+        tmp.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, DATEN / "wichtig.json")
+    protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer, "art": "wichtig", "schluessel": schluessel, "wichtig": wert})
+    return 200, {"ok": True}
 
 
 def vorgang_alias() -> dict:
@@ -459,6 +501,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(200, d)
         if pfad == "/api/gesund":
             return self.senden(200, {"ok": True})
+        if pfad in MARKE:
+            name, art = MARKE[pfad]
+            try:
+                return self.senden(200, (DATEN / "marke" / name).read_bytes(), art)
+            except OSError:
+                return self.senden(200, b"", art) if name == "marke.css" else self.senden(404, {"fehler": "keine Marke"})
         if pfad in DATEIEN:
             name, art = DATEIEN[pfad]
             try:
@@ -469,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pfad = urllib.parse.urlsplit(self.path).path
-        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender"):
+        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender", "/api/wichtig"):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
@@ -480,6 +528,10 @@ class Handler(BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
         except ValueError:
             return self.senden(400, {"fehler": "kein JSON"})
+        if pfad == "/api/wichtig":
+            code, antwort = wichtig_setzen(self.benutzer(), d if isinstance(d, dict) else {})
+            lage(frisch=True)
+            return self.senden(code, antwort)
         if pfad == "/api/entwurf":
             code, antwort = entwurf_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
             lage(frisch=True)

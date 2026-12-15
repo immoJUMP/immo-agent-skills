@@ -1,7 +1,9 @@
 "use strict";
 // Leitstand: holt /api/lage, zeigt Entscheidungskarten, schickt Antworten an /api/antwort.
 const $ = (s, w = document) => w.querySelector(s);
-let lage = null, filter = "offen";
+let lage = null, filter = "matrix";
+const aufgeklappt = new Set();  // Matrix: aufgeklappte Eintraege
+const offeneDetails = new Set();  // Karten mit aufgeklappter Lage/Vorschlag (ueberlebt das Neuzeichnen)
 // Karte -> Zahl der Menschen-Nachrichten im Verlauf beim Senden. Bis eine neue erscheint, zeigt die Karte "gesendet".
 const gesendet = new Map();
 const menschen = k => (k.verlauf || []).filter(e => e.art === "mensch").length;
@@ -64,10 +66,16 @@ function karteBauen(k) {
     || (k.dringend ? "DRINGEND" : "ENTSCHEIDUNG");
   $(".agent", el).textContent = `${k.emoji} ${k.agent_name}`;
   $(".alter", el).textContent = alter(k.zeit);
+  sternEinrichten($(".stern", el), k);
   $(".titel", el).textContent = k.titel;
   $(".vorgang", el).textContent = `Vorgang ${k.vorgang}` + (k.fruehere.length ? ` · ${k.fruehere.length} frühere Karte${k.fruehere.length > 1 ? "n" : ""} zusammengefasst` : "");
   feld($(".lage", el), "Lage", k.lage);
   feld($(".vorschlag", el), k.vorschlag_neu ? "Vorschlag (neu)" : "Vorschlag", k.vorschlag);
+  const mehr = $(".mehr", el);
+  mehr.hidden = !k.lage && !k.vorschlag;
+  $("summary span", mehr).textContent = k.lage && k.vorschlag ? "Lage und Vorschlag" : k.lage ? "Lage" : "Vorschlag";
+  if (offeneDetails.has(k.id)) mehr.open = true;
+  mehr.ontoggle = () => { mehr.open ? offeneDetails.add(k.id) : offeneDetails.delete(k.id); };
 
   if (gesendet.has(k.id) && menschen(k) > gesendet.get(k.id)) gesendet.delete(k.id);
   const unterwegs = gesendet.has(k.id);
@@ -114,6 +122,35 @@ function karteBauen(k) {
   return el;
 }
 
+// Eisenhower-Achse "wichtig": der Agent kann WICHTIG in die Kopfzeile schreiben, der Inhaber setzt oder nimmt den Stern.
+function sternEinrichten(b, k) {
+  b.hidden = false;
+  b.classList.toggle("an", !!k.wichtig);
+  b.setAttribute("aria-pressed", k.wichtig ? "true" : "false");
+  b.title = k.wichtig ? "Wichtig" + (k.wichtig_inhaber === null || k.wichtig_inhaber === undefined ? " (vom Agenten)" : "") : "Als wichtig markieren";
+  if (!lage.darf_freigeben) { b.disabled = true; return; }
+  b.onclick = async ev => {
+    ev.stopPropagation();
+    const neu = !k.wichtig;
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/wichtig", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
+        body: JSON.stringify({ schluessel: k.wichtig_schluessel, wichtig: neu === !!k.wichtig_agent ? null : neu }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
+      k.wichtig = neu; k.wichtig_inhaber = neu === !!k.wichtig_agent ? null : neu;
+      zeichnen();
+      laden(true);
+    } catch (e) {
+      melden(`Nicht gespeichert: ${e.message}`, true);
+      b.disabled = false;
+    }
+  };
+}
+
 function blase(art, e) {
   const d = document.createElement("div"); d.className = "blase " + art;
   const s = document.createElement("small"); s.textContent = `${e.wer}${e.zeit ? " · " + alter(e.zeit) : ""}`;
@@ -147,7 +184,7 @@ async function entwurfEntscheiden(e, entscheidung, knoepfe) {
 function entwurfBauen(e) {
   const wartet = e.stand === "wartet" && !e.entschieden;
   const el = document.createElement("article"); el.className = "karte entwurf" + (wartet ? "" : " beantwortet");
-  const kopf = document.createElement("div"); kopf.className = "kopf";
+  const kopf = document.createElement("div"); kopf.className = "karte-kopf";
   const marke = document.createElement("span"); marke.className = "marke";
   marke.textContent = e.entschieden && e.stand === "wartet" ? "WIRD GESENDET" : (ENTWURF_STAND[e.stand] || e.stand.toUpperCase());
   const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${e.emoji} ${e.agent_name}`;
@@ -201,7 +238,7 @@ async function nahausEntscheiden(f, entscheidung, knoepfe) {
 
 function nahausBauen(f) {
   const el = document.createElement("article"); el.className = "karte entwurf" + (f.stand === "wartet" ? "" : " beantwortet");
-  const kopf = document.createElement("div"); kopf.className = "kopf";
+  const kopf = document.createElement("div"); kopf.className = "karte-kopf";
   const marke = document.createElement("span"); marke.className = "marke";
   const kal = f.id.startsWith("K-");
   marke.textContent = { wartet: kal ? "TERMIN-FREIGABE" : "NAHAUS-FREIGABE", "in-arbeit": "IN ARBEIT", ausgefuehrt: "AUSGEFÜHRT", abgelehnt: "ABGELEHNT", verfallen: "VERFALLEN", fehler: "FEHLER" }[f.stand] || f.stand.toUpperCase();
@@ -246,32 +283,95 @@ function wiedervorlagenBauen(ziel, wv) {
   ziel.append(h, l);
 }
 
+function zahl(sel, n) { const e = $(sel); e.textContent = n || ""; }
+
+// Freigaben (Mail-Entwurf, Nahaus, Termin) in einer Liste. Sie wirken nach aussen, deshalb gelten sie als wichtig.
+function alleFreigaben() {
+  const e = (lage.entwuerfe || []).map(x => ({ ...x, _art: "entwurf" }));
+  const n = [...(lage.nahaus || []), ...(lage.kalender || [])].map(x => ({ ...x, _art: "freigabe" }));
+  return [...e, ...n].sort((a, b) => (b.zeit || "").localeCompare(a.zeit || ""));
+}
+const wartendeFreigabe = f => f._art === "entwurf" ? (f.stand === "wartet" && !f.entschieden) : f.stand === "wartet";
+const bauen = k => k._art === "entwurf" ? entwurfBauen(k) : k._art === "freigabe" ? nahausBauen(k) : karteBauen(k);
+const STUNDEN_LIEGT = 24;  // eine wartende Freigabe wird nach 24 Stunden dringend
+const stunden = iso => iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : 0;
+
+const FELDER = [
+  { id: "jetzt", name: "Jetzt", text: "wichtig und dringend" },
+  { id: "planen", name: "Planen", text: "wichtig, nicht dringend" },
+  { id: "schnell", name: "Kurz entscheiden", text: "dringend, nicht wichtig" },
+  { id: "spaeter", name: "Später", text: "weder noch" },
+];
+
+function einordnen(k) {
+  const frei = !!k._art;
+  const wichtig = frei ? true : !!k.wichtig;
+  const dringend = frei ? stunden(k.zeit) >= STUNDEN_LIEGT : !!k.dringend;
+  return wichtig ? (dringend ? "jetzt" : "planen") : (dringend ? "schnell" : "spaeter");
+}
+
+function matrixBauen(ziel) {
+  const alle = [...lage.offen, ...alleFreigaben().filter(wartendeFreigabe)];
+  const m = document.createElement("div"); m.className = "matrix";
+  FELDER.forEach(f => {
+    const drin = alle.filter(k => einordnen(k) === f.id);
+    const feld = document.createElement("section"); feld.className = "feld " + f.id;
+    feld.innerHTML = `<div class="feld-kopf"><span class="ring"></span><div><b></b><small></small></div><span class="n"></span></div>`;
+    $("b", feld).textContent = f.name; $("small", feld).textContent = f.text; $(".n", feld).textContent = drin.length || "";
+    if (!drin.length) {
+      const l = document.createElement("p"); l.className = "feld-leer"; l.textContent = "Nichts.";
+      feld.append(l);
+    }
+    drin.forEach(k => feld.append(eintragBauen(k)));
+    m.append(feld);
+  });
+  ziel.append(m);
+}
+
+function eintragBauen(k) {
+  const id = k.id;
+  const e = document.createElement("div"); e.className = "eintrag" + (aufgeklappt.has(id) ? " auf" : "");
+  const r = document.createElement("button"); r.className = "reihe"; r.type = "button";
+  r.setAttribute("aria-expanded", aufgeklappt.has(id) ? "true" : "false");
+  r.innerHTML = `<span class="wer"></span><span class="mitte"><span class="t"></span><span class="u"></span></span>`
+    + `<svg class="i pfeil" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>`;
+  $(".wer", r).textContent = k.emoji || "🤖";
+  const art = k._art === "entwurf" ? "Mail-Entwurf" : k._art === "freigabe" ? (k.id.startsWith("K-") ? "Termin-Freigabe" : "Nahaus-Freigabe")
+    : k.status === "antwort" ? "Antwort da" : k.status === "rueckfrage" ? "Rückfrage gestellt" : "Entscheidung";
+  $(".t", r).textContent = k._art === "entwurf" ? (k.betreff || "(ohne Betreff)") : k._art === "freigabe" ? (k.id.startsWith("K-") ? "Termin anlegen" : k.werkzeug) : k.titel;
+  $(".u", r).textContent = `${k.agent_name} · ${art} · ${alter(k.zeit)}`;
+  r.onclick = () => { aufgeklappt.has(id) ? aufgeklappt.delete(id) : aufgeklappt.add(id); zeichnen(); };
+  e.append(r);
+  if (aufgeklappt.has(id)) e.append(bauen(k));
+  return e;
+}
+
 function zeichnen() {
   if (!lage) return;
   const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [], kalender = lage.kalender || [];
-  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt : filter === "nahaus" ? nahaus
-    : filter === "kalender" ? kalender : entwuerfe;
+  const freigaben = alleFreigaben();
+  const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt
+    : filter === "freigaben" ? freigaben : [...lage.offen, ...freigaben.filter(wartendeFreigabe)];
   const ziel = $("#karten"); ziel.textContent = "";
-  liste.forEach(k => ziel.append(filter === "entwuerfe" ? entwurfBauen(k) : (filter === "nahaus" || filter === "kalender") ? nahausBauen(k) : karteBauen(k)));
-  if (filter === "offen") wiedervorlagenBauen(ziel, lage.wiedervorlagen || []);
-  $("#anzahl-entwuerfe").textContent = entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
-  $("#anzahl-nahaus").textContent = nahaus.filter(f => f.stand === "wartet").length;
-  $("#anzahl-kalender").textContent = kalender.filter(f => f.stand === "wartet").length;
+  if (filter === "matrix") matrixBauen(ziel);
+  else liste.forEach(k => ziel.append(bauen(k)));
+  if (filter === "offen" || filter === "matrix") wiedervorlagenBauen(ziel, lage.wiedervorlagen || []);
+  zahl("#anzahl-freigaben", freigaben.filter(wartendeFreigabe).length);
   const h = $("#hinweis");
   const zeilen = [];
   if (!liste.length) zeilen.push({ offen: "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich.",
+    matrix: "Alles erledigt. Die Agenten haben gerade nichts für dich.",
     erledigt: "Noch keine beantworteten Karten in den letzten 14 Tagen.",
-    entwuerfe: "Keine Entwürfe in den letzten 14 Tagen.",
-    nahaus: "Keine Nahaus-Freigaben.",
-    kalender: "Keine Terminvorschläge." }[filter]);
+    freigaben: "Keine Freigaben in den letzten 14 Tagen." }[filter]);
   if (!lage.rc_bereit) zeilen.push("Antworten ist gerade nur im Team-Chat möglich (Zugang des Leitstands fehlt).");
   if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
   h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;
-  $("#anzahl-offen").textContent = lage.offen.length;
+  zahl("#anzahl-offen", lage.offen.length);
   const n = lage.offen.length + nahaus.filter(f => f.stand === "wartet").length + kalender.filter(f => f.stand === "wartet").length
     + entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
   const p = $("#tab-zahl"); p.textContent = n; p.hidden = !n;
   document.title = n ? `(${n}) Leitstand` : "Leitstand";
+  $(".filterknopf[data-filter=matrix]").textContent = "Priorität";
 
   const team = $("#team"); team.textContent = "";
   lage.team.forEach(t => {
