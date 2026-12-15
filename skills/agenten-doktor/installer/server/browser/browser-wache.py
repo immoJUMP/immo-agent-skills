@@ -12,8 +12,9 @@ Grenzen:
   NETZ      Chromium geht nur ueber die Browser-Weiche (CONNECT-Proxy mit fester Zielliste), der Container selbst haengt
             nur im internen Netz. Zusaetzlich bricht die Wache jede Anfrage an einen Host ausserhalb BROWSER_ZIELE ab.
             Downloads, neue Fenster und Browser-Dialoge werden abgelehnt.
-  LESEN     folgt nur Links und Reitern, klickt nie Knoepfe. Waehrend des Lesens bricht die Wache schreibende
-            Netzanfragen ab (PUT, PATCH, DELETE und die Schreibkanaele von Firestore).
+  LESEN     folgt Links, Reitern und Knoepfen, die nicht nach Abschicken klingen (Formular oder Filter oeffnen).
+            Waehrend des Lesens bricht die Wache jede schreibende Netzanfrage ab: PUT, PATCH, DELETE, POST an
+            Cloud-Functions, die Schreibkanaele von Firestore und Kontoaenderungen. Lesen kann so nichts speichern.
   SCHREIBEN nur nach Freigabe. Vor jedem Schritt ein Protokolleintrag, nach jedem Schreibschritt ein Screenshot, beides
             an der Karte. Ein Ziel muss eindeutig sein, sonst bricht der Auftrag ab und schreibt nichts weiter.
   NIE       Loeschen, Entfernen, Kuendigen, Stornieren, Versenden, Zahlungen, Benutzer, Rechte, Passwort, Abmelden: weder
@@ -66,15 +67,19 @@ ID = re.compile(r"^B-[0-9a-f]{10}$")
 NIE = re.compile(r"(l(ö|oe)sch|entfern|delete|remove|papierkorb|k(ü|ue)ndig|storn|versend|verschick|senden|abschick|"
                  r"e-?mail|brief|zahlung|(ü|ue)berweis|sepa|lastschrift|abmeld|logout|passwort|password|benutzer|"
                  r"\brechte\b|berechtigung|abonnement|tarif|import|alle ausw)", re.I)
-# Beim Lesen nur Links und Reiter, und auch die nie, wenn sie nach einer Aktion klingen.
-NIE_LESEN = re.compile(r"(l(ö|oe)sch|entfern|delete|remove|abmeld|logout|k(ü|ue)ndig|storn|versend|senden)", re.I)
+# Beim Lesen auch Knoepfe (Formular oder Filter oeffnen), aber nie solche, die nach Abschicken klingen. Ob ein Klick
+# beim Lesen etwas speichern koennte, entscheidet nicht der Name: schreibende Netzanfragen bricht die Wache ohnehin ab.
+NIE_LESEN = re.compile(r"(l(ö|oe)sch|entfern|delete|remove|abmeld|logout|k(ü|ue)ndig|storn|versend|senden|speicher|"
+                       r"best(ä|ae)tig|(ü|ue)bernehm|hochlad|upload|zahl|(ü|ue)berweis)", re.I)
 # Netzanfragen, die beim Lesen nie durchgehen (Firestore schreibt ueber eigene Kanaele, sonst zaehlt die Methode).
 SCHREIB_URL = re.compile(r"(/google\.firestore\.v1\.Firestore/Write/|:commit\b|:batchWrite\b)", re.I)
 SCHREIB_METHODEN = {"PUT", "PATCH", "DELETE"}
+# Kontoaenderungen ueber den Google-Login (Passwort, E-Mail, Konto loeschen): nie, in keinem Modus.
+KONTO_AENDERN = re.compile(r"accounts:(update|delete|signUp|sendOobCode|resetPassword)|setAccountInfo|deleteAccount", re.I)
 AKTIONEN = {"klicken", "ausfuellen", "auswaehlen", "haken", "warten_auf_text"}
 ROLLEN = {"button", "link", "tab", "menuitem", "option", "checkbox", "radio", "combobox", "switch", "treeitem"}
 HINWEIS = ("Nahaus-Weboberflaeche ueber die Browser-Wache, nur fuer das, was die Nahaus-API nicht kann. Lesen ist frei: "
-           "nahaus_browser_lesen mit einem Pfad, danach Links oder Reitern folgen. Die Antwort ist die Seite als "
+           "nahaus_browser_lesen mit einem Pfad, danach Links, Reiter oder Knoepfe anklicken (Formulare oeffnen, nie speichern). Die Antwort ist die Seite als "
            "Gliederung (Rolle und sichtbarer Name je Element), daraus nimmst du die Ziele fuer einen Auftrag. "
            "Schreiben nur mit nahaus_browser_auftrag: Schritte mit sichtbaren Namen, der Inhaber gibt im Leitstand frei, "
            "dann fuehrt die Wache aus und legt Screenshots an die Karte. Loeschen, Versenden, Zahlungen, Benutzer und "
@@ -124,7 +129,15 @@ def host_erlaubt(url: str) -> bool:
 
 
 def schreibende_anfrage(methode: str, url: str) -> bool:
-    return methode.upper() in SCHREIB_METHODEN or bool(SCHREIB_URL.search(url))
+    """Gemessen am 15.12.2026: beim Lesen holt Nahaus Cloud-Functions nur per GET, Firestore per Listen-Kanal (POST),
+    und der Google-Login fragt nur accounts:lookup ab. Alles andere gilt beim Lesen als Schreiben."""
+    t = urllib.parse.urlsplit(url)
+    host, post = (t.hostname or "").lower(), methode.upper() == "POST"
+    if methode.upper() in SCHREIB_METHODEN or SCHREIB_URL.search(url) or KONTO_AENDERN.search(url):
+        return True
+    if post and host.endswith(".cloudfunctions.net"):
+        return True
+    return post and host == "identitytoolkit.googleapis.com" and not t.path.endswith(":lookup")
 
 
 def _text(wert, n: int) -> str:
@@ -276,6 +289,7 @@ class Browser:
         self.letzter_erfolg = 0.0
         self.letzter_fehler = ("", 0.0)
         self.gesperrt: dict = {}
+        self.anfragen: dict = {}   # (Modus Methode Host) -> Anzahl, fuer die Netzpruefung im Check
         threading.Thread(target=self._schleife, daemon=True).start()
 
     # Alles, was den Browser anfasst, laeuft ueber diese Warteschlange.
@@ -347,7 +361,9 @@ class Browser:
             host = (urllib.parse.urlsplit(url).hostname or "?")[:80]
             self.gesperrt[host] = self.gesperrt.get(host, 0) + 1
             return route.abort("blockedbyclient")
-        if self.modus == "lesen" and schreibende_anfrage(anfrage.method, url):
+        k = f"{self.modus} {anfrage.method} {urllib.parse.urlsplit(url).hostname}"
+        self.anfragen[k] = self.anfragen.get(k, 0) + 1
+        if KONTO_AENDERN.search(url) or (self.modus == "lesen" and schreibende_anfrage(anfrage.method, url)):
             protokoll("-", "lesen-schreibversuch-gesperrt", 403, f"{anfrage.method} {urllib.parse.urlsplit(url).path[:80]}")
             return route.abort("blockedbyclient")
         return route.continue_()
@@ -428,10 +444,13 @@ class Browser:
                 self._oeffnen("/dashboards")
             for name in klicks:
                 if NIE_LESEN.search(name):
-                    raise Fehler(f"'{name}' klingt nach einer Aktion. Beim Lesen folge ich nur Links und Reitern.")
+                    raise Fehler(f"'{name}' klingt nach Abschicken. Das geht nur als Auftrag mit Freigabe.")
                 s = self.seite
-                el = self._eindeutig([s.get_by_role("link", name=name, exact=True), s.get_by_role("tab", name=name, exact=True),
-                                      s.get_by_role("link", name=name), s.get_by_role("tab", name=name)], f"Link oder Reiter '{name}'")
+                el = self._eindeutig([s.get_by_role(r, name=name, exact=True) for r in ("link", "tab", "button", "menuitem")]
+                                     + [s.get_by_role(r, name=name) for r in ("link", "tab", "button", "menuitem")],
+                                     f"Link, Reiter oder Knopf '{name}'")
+                if NIE_LESEN.search(self._beschriftung(el)):
+                    raise Fehler(f"'{name}' heisst auf der Seite anders und klingt nach Abschicken. Nicht geklickt.")
                 el.click()
                 self._ruhe()
             if suche:
@@ -621,12 +640,12 @@ SCHRITT_SCHEMA = {"type": "object", "required": ["aktion", "ziel"], "properties"
 WERKZEUGE = [
     {"name": "nahaus_browser_lesen",
      "description": ("Liest eine Seite der Nahaus-Weboberflaeche (app.nahaus.de) als Gliederung: Rolle und sichtbarer Name "
-                     "je Element, Links mit Pfad. Aendert nichts. Optional danach Links oder Reitern folgen und im "
+                     "je Element, Links mit Pfad. Aendert nichts. Optional danach Links, Reiter oder Knoepfe anklicken und im "
                      "Suchfeld suchen. Nur fuer das, was die Nahaus-API nicht kann."),
      "inputSchema": {"type": "object", "properties": {
          "pfad": {"type": "string", "description": "Pfad in der App, z.B. /dashboards. Leer: aktuelle Seite."},
          "klicks": {"type": "array", "items": {"type": "string"}, "maxItems": 5,
-                    "description": "Danach nacheinander diesen Links oder Reitern folgen (sichtbarer Name). Nie Knoepfe."},
+                    "description": "Danach nacheinander diese Links, Reiter oder Knoepfe anklicken (sichtbarer Name), z.B. um ein Formular zu oeffnen und seine Felder zu sehen. Speichern geht beim Lesen nie."},
          "suche": {"type": "string", "description": "Text ins Suchfeld der Seite tippen und Enter druecken."},
          "max_zeichen": {"type": "integer", "minimum": 2000, "maximum": LESEN_MAX}}}},
     {"name": "nahaus_browser_auftrag",
@@ -692,7 +711,8 @@ class Wache(BaseHTTPRequestHandler):
         self._senden(200, {"status": "ok", "angemeldet": BROWSER.angemeldet, "letzter_erfolg": BROWSER.letzter_erfolg,
                            "fehler": fehler if zeit > BROWSER.letzter_erfolg else "", "pruefung": pruefung,
                            "freigaben_offen": len(offen), "ziele": sorted(ZIELE),
-                           "gesperrte_hosts": dict(sorted(BROWSER.gesperrt.items(), key=lambda x: -x[1])[:30])})
+                           "gesperrte_hosts": dict(sorted(BROWSER.gesperrt.items(), key=lambda x: -x[1])[:30]),
+                           "anfragen": dict(sorted(BROWSER.anfragen.items(), key=lambda x: -x[1])[:40])})
 
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path != "/mcp":

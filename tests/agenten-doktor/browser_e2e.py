@@ -50,10 +50,20 @@ pruefe("Reiter folgen beim Lesen", "Erledigte Aufgaben: 3" in text, text[:600])
 pruefe("Gliederung mit Rollen", 'button "Neue Aufgabe"' in text, text[:600])
 b.lesen("/dashboards", [], "", 4000)
 pruefe("PUT beim Lesen geblockt", ("PUT", "/api/spion", "lesen") not in gesehen, gesehen)
+t2 = b.lesen("/aufgaben", ["Neue Aufgabe"], "", 12000)
+pruefe("Knopf beim Lesen oeffnet Formular", 'textbox "Titel"' in t2, t2[:800])
+try:
+    b.lesen("/aufgaben", ["Neue Aufgabe", "Speichern"], "", 4000); pruefe("Speichern beim Lesen gesperrt", False)
+except w.Fehler as e:
+    pruefe("Speichern beim Lesen gesperrt", "Abschicken" in str(e), e)
+try:
+    b.lesen("/aufgaben", ["Erledigen"], "", 4000); pruefe("Knopf mit echter Beschriftung Löschen beim Lesen gesperrt", False)
+except w.Fehler as e:
+    pruefe("Knopf mit echter Beschriftung Löschen beim Lesen gesperrt", "anders" in str(e), e)
 try:
     b.lesen("/dashboards", ["Abmelden"], "", 4000); pruefe("Abmelden-Link beim Lesen gesperrt", False)
 except w.Fehler as e:
-    pruefe("Abmelden-Link beim Lesen gesperrt", "Aktion" in str(e), e)
+    pruefe("Abmelden-Link beim Lesen gesperrt", "Abschicken" in str(e), e)
 try:
     b.lesen("https://evil.example/", [], "", 4000); pruefe("fremde Seite gesperrt", False)
 except w.Fehler:

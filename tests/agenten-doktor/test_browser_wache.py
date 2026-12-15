@@ -81,6 +81,12 @@ class AuftragTest(unittest.TestCase):
         self.assertTrue(self.w.schreibende_anfrage("POST", "https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents:commit"))
         self.assertFalse(self.w.schreibende_anfrage("POST", "https://firestore.googleapis.com/google.firestore.v1.Firestore/Listen/channel"))
         self.assertFalse(self.w.schreibende_anfrage("GET", "https://app.nahaus.de/api/x"))
+        cf = "https://europe-west3-pool-nahaus-de.cloudfunctions.net/f"
+        self.assertTrue(self.w.schreibende_anfrage("POST", cf))
+        self.assertFalse(self.w.schreibende_anfrage("GET", cf))
+        self.assertFalse(self.w.schreibende_anfrage("POST", "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=x"))
+        self.assertTrue(self.w.schreibende_anfrage("POST", "https://identitytoolkit.googleapis.com/v1/accounts:update?key=x"))
+        self.assertTrue(self.w.KONTO_AENDERN.search("https://identitytoolkit.googleapis.com/v1/accounts:delete"))
 
 
 class FreigabeTest(unittest.TestCase):
