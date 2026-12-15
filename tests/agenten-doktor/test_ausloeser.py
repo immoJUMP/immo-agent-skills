@@ -351,6 +351,20 @@ class AusloeserTest(unittest.TestCase):
         self.assertEqual(self.d.zustell_ziel(DEFS["kurt"]), "telegram")
         self.assertEqual(self.d.zustell_ziel(DEFS["vera"]), "rocketchat")
 
+    def test_eigener_telegram_bot_je_agent(self):
+        self.d.GEHEIM.parent.mkdir(parents=True, exist_ok=True)
+        self.d.GEHEIM.write_text("TELEGRAM_BOT_TOKEN=gemeinsam\nTELEGRAM_BOT_TOKEN_VERA=vera-bot\n")
+        self.d.KONFIG.write_text("EIGENTUEMER_TELEGRAM_ID=1\n")
+        self.assertEqual(self.d.telegram_token("vera", DEFS["vera"]), "vera-bot")
+        self.assertEqual(self.d.telegram_token("kurt", DEFS["kurt"]), "gemeinsam")  # Altbestand: gemeinsamer Bot
+        self.assertEqual(self.d.telegram_token("mila", {"name": "Mila"}), "")  # ohne eigenen Bot kein Telegram
+        # Vera ist per Telegram ansprechbar, berichtet aber weiter in ihren Raum
+        self.assertEqual(self.d.zustell_ziel(DEFS["vera"], "vera"), "rocketchat")
+        self.assertEqual(self.d.zustell_ziel(DEFS["kurt"], "kurt"), "telegram")
+        self.d.GEHEIM.write_text("TELEGRAM_BOT_TOKEN_KURT=kurt-bot\n")
+        self.assertEqual(self.d.telegram_token("kurt", DEFS["kurt"]), "kurt-bot")
+        self.assertEqual(self.d.zustell_ziel(DEFS["kurt"], "kurt"), "telegram")
+
     def test_sicher_schreiben_laesst_unveraenderte_datei_stehen(self):
         ziel = self.d.DATEN / "probe" / "config.yaml"
         self.d.sicher_schreiben(ziel, "a: 1\n", 0o640)

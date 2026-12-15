@@ -514,7 +514,7 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         "plugins": {"enabled": ["rocketchat-platform"], "disabled": [],
                     "entries": {"rocketchat-platform": {"allow_tool_override": False}}},
     }
-    if not d.get("telegram"):
+    if not telegram_token(slug, d):
         cfg["platforms"]["telegram"] = {"enabled": False}
         cfg["plugins"]["disabled"] = ["telegram-platform"]
     else:
@@ -803,8 +803,8 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         "ROCKETCHAT_AGENT_WRITE_TOOLS": "true" if slug == "kurt" else "false",
         "ROCKETCHAT_AGENT_FILE_UPLOADS": "false",
     })
-    if d.get("telegram") and g.get("TELEGRAM_BOT_TOKEN"):
-        env["TELEGRAM_BOT_TOKEN"] = g["TELEGRAM_BOT_TOKEN"]
+    if telegram_token(slug, d, g):
+        env["TELEGRAM_BOT_TOKEN"] = telegram_token(slug, d, g)
         if k.get("EIGENTUEMER_TELEGRAM_ID"):
             env["TELEGRAM_ALLOWED_USERS"] = k["EIGENTUEMER_TELEGRAM_ID"]
             env["TELEGRAM_HOME_CHANNEL"] = k["EIGENTUEMER_TELEGRAM_ID"]
@@ -1924,10 +1924,21 @@ def _cron_jobs(slug: str) -> dict:
     return jobs
 
 
-def zustell_ziel(d: dict) -> str:
-    """Wohin Routinen und Weckauftraege antworten. Telegram nur, wenn Bot-Token und Eigentuemer-ID wirklich da sind;
-    sonst der eigene Raum im Team-Chat (sonst blockiert Hermes den Job: "telegram has no gateway credentials")."""
-    if d.get("telegram") and geheim().get("TELEGRAM_BOT_TOKEN") and konfig().get("EIGENTUEMER_TELEGRAM_ID"):
+def telegram_token(slug: str, d: dict, g: dict | None = None) -> str:
+    """Bot-Token eines Agenten: eigener Bot je Agent (TELEGRAM_BOT_TOKEN_<SLUG>), fuer den Agenten mit
+    telegram: true auch der gemeinsame TELEGRAM_BOT_TOKEN. Ein Bot gehoert immer genau einem Agenten
+    (Telegram liefert jede Nachricht nur an einen Abrufer)."""
+    g = geheim() if g is None else g
+    eigen = g.get(f"TELEGRAM_BOT_TOKEN_{str(slug or '').upper().replace('-', '_')}", "") if slug else ""
+    return eigen or (g.get("TELEGRAM_BOT_TOKEN", "") if d.get("telegram") else "")
+
+
+def zustell_ziel(d: dict, slug: str = "") -> str:
+    """Wohin Routinen und Weckauftraege antworten. Telegram nur beim Agenten des Eigentuemers (telegram: true) und nur,
+    wenn Bot-Token und Eigentuemer-ID wirklich da sind; sonst der eigene Raum im Team-Chat (sonst blockiert Hermes den
+    Job: "telegram has no gateway credentials"). Agenten mit eigenem Bot, aber ohne telegram: true, sind per Telegram
+    ansprechbar, berichten aber weiter in ihren Raum."""
+    if d.get("telegram") and telegram_token(slug, d) and konfig().get("EIGENTUEMER_TELEGRAM_ID"):
         return "telegram"
     return "rocketchat"
 
@@ -1936,7 +1947,7 @@ def routinen_einrichten(slug: str, d: dict) -> list:
     """Routinen aus agent.yaml als Hermes-Cron-Jobs. Quelle der Wahrheit ist agent.yaml:
     fehlende werden angelegt, geaenderte neu angelegt, entfernte geloescht."""
     soll = {f"{slug}-{r['name']}": r for r in (d.get("routinen") or []) if r.get("name") and r.get("zeitplan") and r.get("auftrag")}
-    ziel = zustell_ziel(d)
+    ziel = zustell_ziel(d, slug)
     if d.get("telegram") and ziel != "telegram":  # Ausweichziel im Hash: kommt Telegram dazu, werden die Jobs neu angelegt
         soll = {n: {**r, "auftrag": r["auftrag"], "_ziel": ziel} for n, r in soll.items()}
     ist = _cron_jobs(slug)
@@ -2334,7 +2345,7 @@ def weck_auftrag(mail_id: str, modus: str, stichwort: str, vorgang: str = "", ta
 def agent_wecken(slug: str, d: dict, mail_id: str, modus: str, stichwort: str, vorgang: str = "", taeuschung: str = "") -> None:
     """Einmaliger Hermes-Auftrag in etwa 10 Sekunden. Im Befehl steht nur die Gmail-ID, kein Mailinhalt."""
     wann = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=10)).replace(microsecond=0).isoformat()
-    ziel = zustell_ziel(d)
+    ziel = zustell_ziel(d, slug)
     p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "cron", "create", wann,
              weck_auftrag(mail_id, modus, stichwort, vorgang, taeuschung), "--name", f"postfach-{mail_id[:40]}", "--deliver", ziel,
              "--repeat", "1"], check=False, still=True, timeout=120)
@@ -2671,7 +2682,7 @@ def wv_rc_kopf(slug: str, g: dict, uid: str) -> dict | None:
 
 def wv_wecken(slug: str, d: dict, e: dict) -> None:
     wann = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=10)).replace(microsecond=0).isoformat()
-    ziel = zustell_ziel(d)
+    ziel = zustell_ziel(d, slug)
     p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "cron", "create", wann, wv_weckauftrag(e),
              "--name", f"wiedervorlage-{e['id'][:30]}", "--deliver", ziel, "--repeat", "1"], check=False, still=True, timeout=120)
     if p.returncode != 0:
@@ -3082,7 +3093,7 @@ def pruefungen(mit_modell: bool) -> list:
             erg.append((ROT, f"{s}: Allowlist", "ROCKETCHAT_ALLOWED_USERS leer, Agent antwortet niemandem"))
         if defs[s].get("telegram") and not envd.get("TELEGRAM_BOT_TOKEN"):
             erg.append((GELB, f"{s}: Telegram", "kein Bot-Token gesetzt"))
-        elif defs[s].get("telegram") and not envd.get("TELEGRAM_ALLOWED_USERS"):
+        elif envd.get("TELEGRAM_BOT_TOKEN") and not envd.get("TELEGRAM_ALLOWED_USERS"):
             erg.append((GELB, f"{s}: Telegram", "Bot gesetzt, aber noch keine Telegram-ID des Eigentuemers (Kopplung: doktor telegram-koppeln)"))
     # Rocket.Chat API
     try:
@@ -3775,9 +3786,11 @@ def cmd_modell_test(a):
 def cmd_telegram_koppeln(a):
     """Telegram-Kopplung: Eigentuemer schreibt dem Bot, bekommt einen Code; der Doktor bestaetigt ihn."""
     defs = agenten_definitionen()
-    slug = next((s for s, d in defs.items() if d.get("telegram")), None)
+    slug = a.agent or next((s for s, d in defs.items() if d.get("telegram")), None)
     if not slug:
-        raise Fehler("Kein Agent mit telegram: true.")
+        raise Fehler("Kein Agent mit telegram: true. Agent mit --agent angeben.")
+    if slug not in defs or not telegram_token(slug, defs[slug]):
+        raise Fehler(f"{slug}: kein Telegram-Bot gesetzt (doktor geheimnis-setzen TELEGRAM_BOT_TOKEN_{slug.upper()}).")
     p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "pairing", "approve", "telegram", a.code], check=False)
     print((p.stdout + p.stderr).strip())
     lst = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "pairing", "list"], check=False, still=True).stdout
@@ -3895,6 +3908,7 @@ def main():
     sub.add_parser("zeitplaene", help="systemd-Zeitplaene neu schreiben und aktivieren").set_defaults(f=cmd_zeitplaene)
     s = sub.add_parser("telegram-koppeln")
     s.add_argument("code")
+    s.add_argument("--agent", default="", help="Agent, dessen Bot den Code ausgegeben hat (Standard: der mit telegram: true)")
     s.set_defaults(f=cmd_telegram_koppeln)
     a = ap.parse_args()
     if os.geteuid() != 0:
