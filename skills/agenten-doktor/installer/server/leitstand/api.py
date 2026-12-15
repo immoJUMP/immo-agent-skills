@@ -7,7 +7,10 @@ Thread der Karte. Der Agent sieht eine echte Nachricht des Inhabers und wacht so
 
 Sicherheit:
 - Laeuft nur im Docker-Netz "web" (Caddy, Rocket.Chat). Agenten erreichen den Dienst nicht direkt.
-- Caddy verlangt die Anmeldung und setzt X-Leitstand-Benutzer. Antworten darf nur INHABER_BENUTZER.
+- Caddy verlangt die Anmeldung und setzt X-Leitstand-Benutzer (Passwort-Login) oder zusaetzlich X-Leitstand-Email
+  (Google-Login ueber den Anmeldedienst). daten/leitstand/benutzer.json ordnet Google-Konten Personen zu und sagt,
+  wer ausser dem Inhaber freigeben darf. Im Thread antworten darf nur INHABER_BENUTZER: der Leitstand schreibt dort
+  mit dem Chat-Konto des Inhabers, andere Personen antworten mit ihrem eigenen Chat-Konto.
 - POST nur mit Content-Type application/json und X-Leitstand: 1, nur auf Karten aus dem aktuellen Stand.
 - Nahaus-Freigaben: die Nahaus-Wache legt schreibende Aufrufe in daten/leitstand/nahaus-freigaben/offen/ ab.
   Der Inhaber sieht Werkzeug und Daten und entscheidet; die Entscheidung (mit Pruefsumme) landet in
@@ -423,7 +426,7 @@ def entwuerfe_lesen(bots: dict) -> list:
                       "grund": d.get("empfaenger_grund", ""), "pruefsumme": str(d.get("pruefsumme", ""))[:64],
                       "stand": ("verfallen" if not d.get("stand") and f.stat().st_mtime < time.time() - 7 * 86400
                                 else str(d.get("stand") or "wartet")[:20]),
-                      "ergebnis": str(d.get("ergebnis", ""))[:300],
+                      "ergebnis": str(d.get("ergebnis", ""))[:300], "von": str(d.get("von", ""))[:80],
                       "entschieden": (DATEN / "entwuerfe" / "entscheidungen" / f.name).exists(),
                       "zeit": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()})
     return sorted(liste, key=lambda x: x["zeit"], reverse=True)[:40]
@@ -554,6 +557,25 @@ def protokoll(eintrag: dict) -> None:
         f.write(json.dumps(eintrag, ensure_ascii=False) + "\n")
 
 
+def personen() -> dict:
+    """benutzer.json: {"konten": {"mail@firma.de": "kennung"}, "benutzer": {"kennung": {"name": "...", "freigeben": true}}}."""
+    try:
+        d = json.loads((DATEN / "benutzer.json").read_text())
+    except (OSError, ValueError):
+        return {"konten": {}, "benutzer": {}}
+    konten = {str(k).strip().lower(): str(v) for k, v in (d.get("konten") or {}).items()}
+    benutzer = {str(k): v for k, v in (d.get("benutzer") or {}).items() if isinstance(v, dict)}
+    return {"konten": konten, "benutzer": benutzer}
+
+
+def darf_freigeben(benutzer: str) -> bool:
+    return bool(benutzer) and (benutzer == INHABER or personen()["benutzer"].get(benutzer, {}).get("freigeben") is True)
+
+
+def namen() -> dict:
+    return {k: str(v.get("name") or k)[:80] for k, v in personen()["benutzer"].items()}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Leitstand"
 
@@ -561,6 +583,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def benutzer(self) -> str:
+        """Google-Login: E-Mail, zugeordnet ueber benutzer.json (unbekannt bleibt die Adresse, ohne Rechte).
+        Passwort-Login: der Benutzername. Beide Koepfe setzt nur Caddy, eingehende Werte verwirft er."""
+        email = (self.headers.get("X-Leitstand-Email") or "").strip().lower()
+        if email:
+            return personen()["konten"].get(email, email)
         return (self.headers.get("X-Leitstand-Benutzer") or "").strip()
 
     def senden(self, code: int, daten, art="application/json; charset=utf-8"):
@@ -580,7 +607,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return self.senden(502, {"fehler": str(e)[:200]})
             d["benutzer"], d["darf_antworten"] = self.benutzer(), self.benutzer() == INHABER and d["rc_bereit"]
-            d["darf_freigeben"] = self.benutzer() == INHABER
+            d["darf_freigeben"] = darf_freigeben(self.benutzer())
+            d["namen"] = namen()
             return self.senden(200, d)
         if pfad == "/api/gesund":
             return self.senden(200, {"ok": True})
@@ -613,7 +641,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
-        if self.benutzer() != INHABER:
+        if pfad == "/api/antwort" and self.benutzer() != INHABER:
+            return self.senden(403, {"fehler": "Im Thread antwortet nur der Inhaber hier, alle anderen im Team-Chat."})
+        if not darf_freigeben(self.benutzer()):
             return self.senden(403, {"fehler": "Nur der Inhaber darf entscheiden."})
         try:
             n = int(self.headers.get("Content-Length") or 0)

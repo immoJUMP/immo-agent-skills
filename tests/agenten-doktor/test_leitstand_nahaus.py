@@ -26,7 +26,7 @@ class LeitstandNahausTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("leitstand_api_t", API)
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)
-        self.api.lage_bauen = lambda: {"offen": [], "erledigt": [], "nahaus": self.api.nahaus_lesen({})}
+        self.api.lage_bauen = lambda: {"offen": [], "erledigt": [], "rc_bereit": True, "nahaus": self.api.nahaus_lesen({})}
         (self.daten / "konfig.json").write_text(json.dumps({"bots": {"vera": {"name": "Vera", "rid": "r1"}}}))
         for o in ("offen", "entscheidungen", "erledigt"):
             (self.daten / "nahaus-freigaben" / o).mkdir(parents=True)
@@ -70,6 +70,48 @@ class LeitstandNahausTest(unittest.TestCase):
         self.assertEqual(self.entscheidung()["entscheidung"], "ja")
         self.assertEqual(self.entscheidung()["von"], "inhaber")
         self.assertIn("N-0123456789", (self.daten / "entscheidungen.jsonl").read_text())
+
+    def anfrage(self, pfad, daten=None, **kopf):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.srv.server_address[1]}{pfad}",
+                                     data=json.dumps(daten).encode() if daten is not None else None,
+                                     method="POST" if daten is not None else "GET",
+                                     headers={"Content-Type": "application/json", "X-Leitstand": "1", **kopf})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def personen(self):
+        (self.daten / "benutzer.json").write_text(json.dumps({
+            "konten": {"Inhaber@Firma.example": "inhaber", "postfach@firma.example": "kollege"},
+            "benutzer": {"kollege": {"name": "Kollege (postfach@)", "freigeben": True}, "team": {"name": "Team"}}}))
+
+    def test_google_konto_wird_person_zugeordnet(self):
+        self.personen()
+        ja = {"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}
+        s, _ = self.anfrage("/api/nahaus", ja, **{"X-Leitstand-Email": "fremd@example.org", "X-Leitstand-Benutzer": "inhaber"})
+        self.assertEqual(s, 403, "unbekannte Adresse hat keine Rechte, auch nicht mit Benutzerkopf")
+        s, _ = self.anfrage("/api/nahaus", ja, **{"X-Leitstand-Email": "postfach@firma.example"})
+        self.assertEqual(s, 200)
+        self.assertEqual(self.entscheidung()["von"], "kollege")
+        s, d = self.anfrage("/api/lage", **{"X-Leitstand-Email": "inhaber@firma.example"})
+        self.assertEqual((d["benutzer"], d["darf_freigeben"]), ("inhaber", True), "Gross- und Kleinschreibung egal")
+        self.assertEqual(d["namen"]["kollege"], "Kollege (postfach@)")
+
+    def test_freigeben_ja_im_thread_antworten_nein(self):
+        self.personen()
+        s, d = self.anfrage("/api/lage", **{"X-Leitstand-Email": "postfach@firma.example"})
+        self.assertEqual((d["darf_freigeben"], d["darf_antworten"]), (True, False))
+        s, _ = self.anfrage("/api/antwort", {"karte": "x", "text": "ok"}, **{"X-Leitstand-Email": "postfach@firma.example"})
+        self.assertEqual(s, 403, "der Leitstand schreibt im Thread mit dem Konto des Inhabers")
+        s, d = self.anfrage("/api/lage", **{"X-Leitstand-Benutzer": "team"})
+        self.assertFalse(d["darf_freigeben"])
+        self.assertEqual(self.post({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, "team"), 403)
+
+    def test_ohne_benutzerdatei_nur_inhaber(self):
+        self.assertEqual(self.post({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, "kollege"), 403)
+        self.assertEqual(self.post({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, ""), 403)
 
     def test_unbekannte_freigabe(self):
         self.assertEqual(self.post({"id": "N-ffffffffff", "pruefsumme": SUMME, "entscheidung": "nein"}), 404)

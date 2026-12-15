@@ -36,6 +36,7 @@ services:
       DASH_PASS_HASH: ${DASH_PASS_HASH:?DASH_PASS_HASH fehlt}
       INHABER_BENUTZER: ${LEITSTAND_INHABER:-inhaber}
       INHABER_PASS_HASH: ${LEITSTAND_PASS_HASH:?LEITSTAND_PASS_HASH fehlt}
+      LEITSTAND_ANMELDUNG: ${LEITSTAND_ANMELDUNG:-passwort}
     volumes:
       - ./installer/caddy:/etc/caddy:ro
       - ./daten/start:/srv/start:ro
@@ -114,6 +115,40 @@ services:
     deploy:
       resources:
         limits: { memory: 256m }
+    networks: [web]
+
+  # Google-Anmeldung vor dem Leitstand (oauth2-proxy). Nur mit Profil "anmeldung", das der Doktor setzt, sobald
+  # LEITSTAND_GOOGLE_CLIENT_ID und _SECRET im Geheimen stehen. Erlaubte Adressen und Passwort-Konten (Rueckfall,
+  # Notzugang) schreibt der Doktor nach daten/anmeldung/. Nur im Netz "web", Caddy fragt ihn vor jedem Aufruf.
+  anmeldung:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048
+    profiles: [anmeldung]
+    restart: unless-stopped
+    <<: *log
+    read_only: true
+    command:
+      - --provider=google
+      - --http-address=0.0.0.0:4180
+      - --reverse-proxy
+      - --set-xauthrequest
+      - --upstream=static://202
+      - --authenticated-emails-file=/k/erlaubt.txt
+      - --htpasswd-file=/k/htpasswd
+      - --display-htpasswd-form=true
+      - --cookie-secure=true
+      - --cookie-expire=168h
+      - --cookie-refresh=1h
+      - --custom-sign-in-logo=-
+      - --banner=Leitstand
+      - --footer=-
+    env_file:
+      - path: ./geheim/anmeldung.env
+        required: false
+    volumes:
+      - ./daten/anmeldung:/k:ro
+    deploy:
+      resources:
+        limits: { memory: 64m }
     networks: [web]
 
   dateien:

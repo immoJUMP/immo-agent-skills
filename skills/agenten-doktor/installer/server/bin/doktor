@@ -252,6 +252,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
         profile += ["--profile", "google"]
     if geheim().get("NAHAUS_WEB_PASSWORT"):
         profile += ["--profile", "browser"]
+    if google_anmeldung_bereit():
+        profile += ["--profile", "anmeldung"]
     if telegram_genutzt():
         profile += ["--profile", "telegram"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
@@ -1868,7 +1870,89 @@ def basis_vorbereiten(k: dict) -> None:
     compose_env["DASH_PASS_HASH"] = g["DASH_PASS_HASH"].replace("$", "$$")
     compose_env["LEITSTAND_PASS_HASH"] = g["LEITSTAND_PASS_HASH"].replace("$", "$$")
     compose_env["RC_ADMIN_PASS"] = g["RC_ADMIN_PASS"]
+    compose_env["LEITSTAND_ANMELDUNG"] = "google" if google_anmeldung_schreiben(k) else "passwort"
     schreibe_env(BASIS / ".env", compose_env, "Fuer docker compose, vom Doktor erzeugt.")
+
+
+ANMELDUNG_UID = 65532  # nonroot im oauth2-proxy-Image
+
+
+def google_anmeldung_bereit() -> bool:
+    g = geheim()
+    return bool(g.get("LEITSTAND_GOOGLE_CLIENT_ID") and g.get("LEITSTAND_GOOGLE_CLIENT_SECRET"))
+
+
+def google_anmeldung_schreiben(k: dict) -> bool:
+    """Google-Anmeldung vor dem Leitstand (Dienst "anmeldung"), sobald der OAuth-Client im Geheimen steht.
+    erlaubt.txt: nur die Adressen aus LEITSTAND_GOOGLE_ERLAUBT (leer = niemand per Google).
+    htpasswd: die bisherigen Passwort-Konten, solange LEITSTAND_PASSWORT_RUECKFALL=ja (Standard), und ein
+    Notzugang, wenn LEITSTAND_NOTZUGANG_HASH gesetzt ist (Benutzer LEITSTAND_NOTZUGANG_BENUTZER)."""
+    if not google_anmeldung_bereit():
+        return False
+    g = geheim()
+    if not g.get("LEITSTAND_COOKIE_SECRET"):
+        geheim_setzen("LEITSTAND_COOKIE_SECRET", secrets.token_hex(16))  # 32 Zeichen, wie oauth2-proxy es will
+        g = geheim()
+    schreibe_env(GEHEIM_DIR / "anmeldung.env", {
+        "OAUTH2_PROXY_CLIENT_ID": g["LEITSTAND_GOOGLE_CLIENT_ID"],
+        "OAUTH2_PROXY_CLIENT_SECRET": g["LEITSTAND_GOOGLE_CLIENT_SECRET"],
+        "OAUTH2_PROXY_COOKIE_SECRET": g["LEITSTAND_COOKIE_SECRET"],
+        "OAUTH2_PROXY_REDIRECT_URL": f"https://{k['DOMAIN']}/oauth2/callback",
+    }, "nur fuer den Anmeldedienst")
+    erlaubt = sorted({a.strip().lower() for a in k.get("LEITSTAND_GOOGLE_ERLAUBT", "").split(",") if "@" in a})
+    konten = []
+    if k.get("LEITSTAND_PASSWORT_RUECKFALL", "ja") == "ja":
+        konten += [(k.get("DASH_BENUTZER", "team"), g.get("DASH_PASS_HASH", "")),
+                   (k.get("LEITSTAND_INHABER", "inhaber"), g.get("LEITSTAND_PASS_HASH", ""))]
+    if g.get("LEITSTAND_NOTZUGANG_HASH"):
+        konten.append((k.get("LEITSTAND_NOTZUGANG_BENUTZER", "notzugang"), g["LEITSTAND_NOTZUGANG_HASH"]))
+    ordner = DATEN / "anmeldung"
+    ordner.mkdir(parents=True, exist_ok=True)
+    os.chmod(ordner, 0o750)
+    sicher_schreiben(ordner / "erlaubt.txt", "".join(f"{a}\n" for a in erlaubt), 0o640)
+    sicher_schreiben(ordner / "htpasswd", "".join(f"{b}:{h}\n" for b, h in konten if b and h.startswith("$2")), 0o640)
+    besitz_setzen(ordner, ANMELDUNG_UID)
+    return True
+
+
+def chat_google_einstellen(rc) -> bool:
+    """Team-Chat: eingebaute Google-Anmeldung, nur fuer bestehende Konten (Zuordnung ueber die bestaetigte
+    E-Mail). Neue Konten ueber Google sind immer gesperrt, auch ohne Client. Das Passwort-Formular bleibt."""
+    g = geheim()
+    werte = {"Accounts_Registration_AuthenticationServices_Enabled": False}
+    an = bool(g.get("RC_GOOGLE_CLIENT_ID") and g.get("RC_GOOGLE_CLIENT_SECRET"))
+    if an:
+        werte.update({"Accounts_OAuth_Google_id": g["RC_GOOGLE_CLIENT_ID"],
+                      "Accounts_OAuth_Google_secret": g["RC_GOOGLE_CLIENT_SECRET"], "Accounts_OAuth_Google": True})
+    for schluessel, wert in werte.items():
+        st, d = rc.api("POST", f"settings/{schluessel}", {"value": wert})
+        if st != 200 or not d.get("success"):
+            raise Fehler(f"Team-Chat-Einstellung {schluessel} nicht gesetzt: HTTP {st}")
+    return an
+
+
+def cmd_google_anmeldung(a):
+    """Schaltet die Google-Anmeldung vor dem Leitstand ein, sobald der OAuth-Client gesetzt ist; frischt
+    erlaubte Adressen und Passwort-Konten auf. Ohne Client bleibt alles beim Passwort."""
+    k = konfig()
+    an = google_anmeldung_schreiben(k)
+    env = BASIS / ".env"
+    zeilen = [z for z in env.read_text().splitlines() if not z.startswith("LEITSTAND_ANMELDUNG=")] if env.exists() else []
+    sicher_schreiben(env, "\n".join(zeilen + [f"LEITSTAND_ANMELDUNG={'google' if an else 'passwort'}"]) + "\n", 0o600)
+    if an:
+        compose("up", "-d", "anmeldung", timeout=600)
+        compose("restart", "anmeldung", timeout=120)
+    compose("up", "-d", "--force-recreate", "caddy", timeout=600)
+    rc = RocketChat()
+    rc.kopf = rc.anmelden(k.get("RC_ADMIN_BENUTZER", "doktor"), geheim()["RC_ADMIN_PASS"])
+    chat = chat_google_einstellen(rc)
+    info("Team-Chat: " + ("Google-Anmeldung an, nur bestehende Konten." if chat else
+                          "Google-Anmeldung aus (RC_GOOGLE_CLIENT_ID und _SECRET fehlen); neue Konten ueber Google gesperrt."))
+    logbuch("Leitstand-Anmeldung " + ("Google" if an else "Passwort") + ", Team-Chat " + ("Google" if chat else "Passwort"),
+            [f"erlaubt: {len([x for x in k.get('LEITSTAND_GOOGLE_ERLAUBT', '').split(',') if '@' in x])} Adressen",
+             f"Passwort-Rueckfall: {k.get('LEITSTAND_PASSWORT_RUECKFALL', 'ja')}"])
+    info("Leitstand-Anmeldung: " + ("Google (mit Passwortfeld, solange LEITSTAND_PASSWORT_RUECKFALL=ja)." if an else
+                                    "Passwort. Fuer Google zuerst LEITSTAND_GOOGLE_CLIENT_ID und _SECRET setzen."))
 
 
 def mietjump_einrichten(k: dict, defs: dict) -> None:
@@ -4136,6 +4220,7 @@ def main():
     ap = argparse.ArgumentParser(prog="doktor", description="Betrieb des Agenten-Servers")
     sub = ap.add_subparsers(dest="befehl", required=True)
     sub.add_parser("installieren").set_defaults(f=cmd_installieren)
+    sub.add_parser("google-anmeldung", help="Google-Anmeldung vor dem Leitstand einschalten oder auffrischen").set_defaults(f=cmd_google_anmeldung)
     s = sub.add_parser("abgleich")
     s.add_argument("--alles", action="store_true", help="alle Agenten neu rendern")
     s.set_defaults(f=cmd_abgleich)

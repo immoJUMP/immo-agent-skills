@@ -1,0 +1,16 @@
+# Leitstand mit Passwort (Basic-Auth). Eingebunden aus dem Caddyfile, wenn LEITSTAND_ANMELDUNG=passwort.
+basic_auth {
+	{$DASH_BENUTZER} {$DASH_PASS_HASH}
+	{$INHABER_BENUTZER} {$INHABER_PASS_HASH}
+}
+handle_path /system/* {
+	root * /srv/start
+	file_server
+}
+redir /system /system/
+handle {
+	reverse_proxy leitstand:8080 {
+		header_up X-Leitstand-Benutzer {http.auth.user.id}
+		header_up -X-Leitstand-Email
+	}
+}

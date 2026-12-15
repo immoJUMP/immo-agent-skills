@@ -9,25 +9,14 @@
 	}
 }
 
-# Leitstand (Entscheidungskarten) mit Passwort. Zwei Konten: der Inhaber darf entscheiden,
-# DASH_BENUTZER nur lesen. Caddy setzt den angemeldeten Benutzer als Header, eingehende
-# Werte dieses Headers werden ueberschrieben. Die alte Startseite liegt unter /system/.
+# Leitstand (Entscheidungskarten). Anmeldung je nach LEITSTAND_ANMELDUNG (setzt der Doktor):
+#   passwort: Basic-Auth, zwei Konten (Inhaber entscheidet, DASH_BENUTZER liest)        leitstand-passwort.caddy
+#   google:   Anmeldedienst (oauth2-proxy) mit Google und Passwortfeld als Rueckfall    leitstand-google.caddy
+# In beiden Faellen setzt nur Caddy die Koepfe X-Leitstand-Benutzer und X-Leitstand-Email, eingehende Werte
+# werden ueberschrieben oder entfernt. Die alte Startseite liegt unter /system/.
 {$DOMAIN} {
 	import sicher
-	basic_auth {
-		{$DASH_BENUTZER} {$DASH_PASS_HASH}
-		{$INHABER_BENUTZER} {$INHABER_PASS_HASH}
-	}
-	handle_path /system/* {
-		root * /srv/start
-		file_server
-	}
-	redir /system /system/
-	handle {
-		reverse_proxy leitstand:8080 {
-			header_up X-Leitstand-Benutzer {http.auth.user.id}
-		}
-	}
+	import leitstand-{$LEITSTAND_ANMELDUNG:passwort}.caddy
 }
 
 # Team-Chat (Rocket.Chat hat eine eigene Anmeldung)

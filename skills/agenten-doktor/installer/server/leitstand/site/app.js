@@ -212,6 +212,7 @@ function entwurfBauen(e) {
   const text = document.createElement("pre"); text.className = "entwurftext"; text.textContent = e.text;
   el.append(kopf, t, an, text);
   if (e.ergebnis) { const p = document.createElement("p"); p.className = "lage"; p.textContent = e.ergebnis; el.append(p); }
+  if (e.von && e.stand && e.stand !== "wartet") { const p = document.createElement("p"); p.className = "fuss"; p.textContent = `Entschieden von ${wer(e.von)}`; el.append(p); }
   if (wartet && lage.darf_freigeben) {
     const knoepfe = [];
     if (e.vollstaendig) {
@@ -274,6 +275,7 @@ function nahausBauen(f) {
   else if (f.argumente) { const pre = document.createElement("pre"); pre.className = "entwurftext"; pre.textContent = f.argumente; el.append(pre); }
   if (f.ergebnis) { const e = document.createElement("p"); e.className = "lage"; e.textContent = f.ergebnis; el.append(e); }
   const fuss = document.createElement("div"); fuss.className = "fuss";
+  if (f.stand !== "wartet" && f.von) fuss.append(document.createTextNode(`Entschieden von ${wer(f.von)}`));
   if (f.stand === "wartet" && lage.darf_freigeben && f.vollstaendig) {
     const ja = document.createElement("button"); ja.className = "knopf"; ja.textContent = "Freigeben";
     const nein = document.createElement("button"); nein.className = "knopf"; nein.textContent = "Ablehnen";
@@ -606,3 +608,6 @@ $("#neu").onclick = () => laden(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) laden(); });
 laden();
 setInterval(() => { if (!document.hidden) laden(); }, 30000);
+
+// Anzeigename einer Kennung aus benutzer.json im Leitstand.
+function wer(kennung) { return (lage && lage.namen && lage.namen[kennung]) || kennung; }
