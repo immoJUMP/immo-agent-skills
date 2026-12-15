@@ -1,0 +1,333 @@
+"""Konnektor fuer Claude: OAuth nach der MCP-Spezifikation (Registrierung, PKCE, Token, Erneuerung) und die
+vier Werkzeuge. Team-Chat und Leitstand sind hier Attrappen; es gibt kein Werkzeug, das freigibt oder sendet.
+
+Lauf: python3 -m unittest discover -s tests/agenten-doktor
+"""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+PFAD = REPO / "skills/agenten-doktor/installer/server/konnektor/konnektor.py"
+CLAUDE = "https://claude.ai/api/mcp/auth_callback"
+BASIS = "https://leitstand.example.org"
+
+
+class Attrappe(BaseHTTPRequestHandler):
+    """Team-Chat (/api/v1/...) und Leitstand (/api/lage) in einem."""
+    posts: list = []
+    mitglieder = {"r-mila": {"u-chef", "u-kollege"}, "r-kai": {"u-chef"}}
+    threads: dict = {}
+
+    def log_message(self, *a):
+        pass
+
+    def antwort(self, code, d):
+        b = json.dumps(d).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def nutzer(self):
+        return {"tok-chef": "u-chef", "tok-kollege": "u-kollege"}.get(self.headers.get("X-Auth-Token"))
+
+    def do_GET(self):
+        if self.path == "/api/lage":
+            Attrappe.lage_kopf = self.headers.get("X-Leitstand-Benutzer")
+            return self.antwort(200, {
+                "team": [{"name": "Mila", "rolle": "Verwaltung", "letzte": "2026-12-15T10:00:00+00:00"}],
+                "offen": [{"titel": "Mieterhöhung Haus 3", "agent_name": "Mila", "zeit": "2026-12-15T09:00:00+00:00", "dringend": True}],
+                "nahaus": [{"werkzeug": "aufgabe_anlegen", "agent_name": "Mila", "stand": "wartet", "zeit": "2026-12-15T09:00:00+00:00"},
+                           {"werkzeug": "alt", "stand": "ausgefuehrt"}],
+                "kalender": [], "browser": [], "entwuerfe": [{"an": "a@b.de", "betreff": "Termin", "stand": "wartet", "agent_name": "Mila"}]})
+        if self.path.startswith("/api/v1/chat.getThreadMessages"):
+            if not self.nutzer():
+                return self.antwort(401, {"success": False})
+            tmid = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["tmid"][0]
+            return self.antwort(200, {"success": True, "messages": Attrappe.threads.get(tmid, [])})
+        self.antwort(404, {})
+
+    def do_POST(self):
+        d = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/api/v1/chat.postMessage":
+            uid = self.nutzer()
+            if not uid:
+                return self.antwort(401, {"success": False})
+            if uid not in Attrappe.mitglieder.get(d["roomId"], set()):
+                return self.antwort(400, {"success": False, "error": "error-not-allowed"})
+            mid = f"m{len(Attrappe.posts) + 1}"
+            Attrappe.posts.append({"uid": uid, **d})
+            return self.antwort(200, {"success": True, "message": {"_id": mid}})
+        self.antwort(404, {})
+
+
+def starten(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+class KonnektorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        (cls.tmp / "leitstand").mkdir()
+        (cls.tmp / "leitstand" / "benutzer.json").write_text(json.dumps({
+            "konten": {"chef@firma.example": "chef", "postfach@firma.example": "kollege"},
+            "benutzer": {"chef": {"name": "Chef", "chat": "chef", "konnektor": True},
+                         "kollege": {"name": "Kollege (postfach@)", "chat": "kollege", "konnektor": True, "freigeben": True},
+                         "team": {"name": "Team"}}}))
+        (cls.tmp / "leitstand" / "konfig.json").write_text(json.dumps({"bots": {
+            "mila": {"name": "Mila", "rid": "r-mila", "user_id": "u-mila"},
+            "kai": {"name": "Kai", "rid": "r-kai", "user_id": "u-kai"}}}))
+        (cls.tmp / "chat.json").write_text(json.dumps({"chef": {"user_id": "u-chef", "token": "tok-chef"},
+                                                       "kollege": {"user_id": "u-kollege", "token": "tok-kollege"}}))
+        cls.attrappe = starten(Attrappe)
+        url = f"http://127.0.0.1:{cls.attrappe.server_address[1]}"
+        os.environ.update({"KONNEKTOR_BASIS": BASIS, "KONNEKTOR_DATEN": str(cls.tmp / "daten"),
+                           "KONNEKTOR_LEITSTAND_DATEN": str(cls.tmp / "leitstand"), "KONNEKTOR_CHAT": str(cls.tmp / "chat.json"),
+                           "RC_URL": url, "LEITSTAND_URL": url})
+        spec = importlib.util.spec_from_file_location("konnektor_t", PFAD)
+        cls.k = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.k)
+        cls.srv = starten(cls.k.Handler)
+        cls.url = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.attrappe.shutdown()
+
+    def setUp(self):
+        self.k._zaehler.clear()
+
+    # ---- Helfer
+    def anfrage(self, methode, pfad, daten=None, form=None, kopf=None, folgen=False):
+        body, k = None, dict(kopf or {})
+        if daten is not None:
+            body, k["Content-Type"] = json.dumps(daten).encode(), "application/json"
+        if form is not None:
+            body, k["Content-Type"] = urllib.parse.urlencode(form).encode(), "application/x-www-form-urlencoded"
+        req = urllib.request.Request(self.url + pfad, data=body, method=methode, headers=k)
+
+        class KeinFolgen(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **kw):
+                return None
+        oeffner = urllib.request.build_opener() if folgen else urllib.request.build_opener(KeinFolgen)
+        try:
+            with oeffner.open(req, timeout=10) as r:
+                return r.status, dict(r.headers), r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read().decode()
+
+    def registrieren(self, methode="none"):
+        s, _, b = self.anfrage("POST", "/konnektor/register", {"redirect_uris": [CLAUDE], "client_name": "Claude",
+                                                              "token_endpoint_auth_method": methode})
+        self.assertEqual(s, 201, b)
+        return json.loads(b)
+
+    def anmelden(self, person_kopf, client=None, verifier="v" * 50):
+        client = client or self.registrieren()
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        p = {"client_id": client["client_id"], "redirect_uri": CLAUDE, "response_type": "code", "state": "s1",
+             "code_challenge": challenge, "code_challenge_method": "S256", "resource": BASIS + "/mcp"}
+        s, _, seite = self.anfrage("GET", "/konnektor/authorize?" + urllib.parse.urlencode(p), kopf=person_kopf)
+        self.assertEqual(s, 200, seite)
+        nonce = seite.split('name=nonce value="')[1].split('"')[0]
+        s, h, _ = self.anfrage("POST", "/konnektor/authorize", form={"nonce": nonce, "entscheidung": "ja"},
+                               kopf={**person_kopf, "Origin": "null"})
+        self.assertEqual(s, 302)
+        ziel = urllib.parse.urlsplit(h["Location"])
+        q = dict(urllib.parse.parse_qsl(ziel.query))
+        self.assertEqual((ziel.scheme + "://" + ziel.netloc + ziel.path, q["state"], q["iss"]), (CLAUDE, "s1", BASIS))
+        return client, q["code"], verifier
+
+    def token(self, person_kopf):
+        client, code, verifier = self.anmelden(person_kopf)
+        s, _, b = self.anfrage("POST", "/konnektor/token", form={"grant_type": "authorization_code", "code": code,
+                               "redirect_uri": CLAUDE, "client_id": client["client_id"], "code_verifier": verifier})
+        self.assertEqual(s, 200, b)
+        return client, json.loads(b)
+
+    def mcp(self, token, methode, params=None, rid=1):
+        s, h, b = self.anfrage("POST", "/mcp", {"jsonrpc": "2.0", "id": rid, "method": methode, "params": params or {}},
+                               kopf={"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"})
+        return s, h, (json.loads(b) if b else None)
+
+    def werkzeug(self, token, name, argumente=None):
+        s, _, d = self.mcp(token, "tools/call", {"name": name, "arguments": argumente or {}})
+        self.assertEqual(s, 200, d)
+        return d["result"]["content"][0]["text"], d["result"]["isError"]
+
+    # ---- OAuth
+    def test_metadaten(self):
+        s, _, b = self.anfrage("GET", "/.well-known/oauth-protected-resource/mcp")
+        d = json.loads(b)
+        self.assertEqual((d["resource"], d["authorization_servers"]), (BASIS + "/mcp", [BASIS]))
+        d = json.loads(self.anfrage("GET", "/.well-known/oauth-authorization-server")[2])
+        self.assertEqual(d["code_challenge_methods_supported"], ["S256"])
+        self.assertEqual(d["registration_endpoint"], BASIS + "/konnektor/register")
+
+    def test_ohne_token_401_mit_hinweis(self):
+        s, h, _ = self.mcp("", "tools/list")
+        self.assertEqual(s, 401)
+        self.assertIn("resource_metadata=", h["WWW-Authenticate"])
+        self.assertEqual(self.mcp("erfunden", "tools/list")[0], 401)
+
+    def test_registrierung_nur_claude(self):
+        s, _, b = self.anfrage("POST", "/konnektor/register", {"redirect_uris": ["https://boese.example/cb"]})
+        self.assertEqual((s, json.loads(b)["error"]), (400, "invalid_redirect_uri"))
+
+    def test_fremde_und_lesende_person_abgewiesen(self):
+        client = self.registrieren()
+        p = {"client_id": client["client_id"], "redirect_uri": CLAUDE, "response_type": "code",
+             "code_challenge": "x" * 43, "code_challenge_method": "S256"}
+        q = "/konnektor/authorize?" + urllib.parse.urlencode(p)
+        self.assertEqual(self.anfrage("GET", q, kopf={"X-Leitstand-Email": "fremd@example.org"})[0], 403)
+        self.assertEqual(self.anfrage("GET", q, kopf={"X-Leitstand-Benutzer": "team"})[0], 403, "ohne konnektor: true")
+        self.assertEqual(self.anfrage("GET", q)[0], 403, "ohne Anmeldung")
+        p["code_challenge_method"] = "plain"
+        self.assertEqual(self.anfrage("GET", "/konnektor/authorize?" + urllib.parse.urlencode(p),
+                                      kopf={"X-Leitstand-Benutzer": "chef"})[0], 400, "nur S256")
+
+    def test_nonce_gehoert_der_person(self):
+        client = self.registrieren()
+        p = {"client_id": client["client_id"], "redirect_uri": CLAUDE, "response_type": "code",
+             "code_challenge": "x" * 43, "code_challenge_method": "S256"}
+        seite = self.anfrage("GET", "/konnektor/authorize?" + urllib.parse.urlencode(p), kopf={"X-Leitstand-Benutzer": "chef"})[2]
+        nonce = seite.split('name=nonce value="')[1].split('"')[0]
+        s, _, _ = self.anfrage("POST", "/konnektor/authorize", form={"nonce": nonce, "entscheidung": "ja"},
+                               kopf={"X-Leitstand-Email": "postfach@firma.example"})
+        self.assertEqual(s, 400, "Zustimmung des einen gilt nicht fuer die andere")
+        s, _, _ = self.anfrage("POST", "/konnektor/authorize", form={"nonce": "erfunden", "entscheidung": "ja"},
+                               kopf={"X-Leitstand-Benutzer": "chef"})
+        self.assertEqual(s, 400)
+
+    def test_pkce_und_code_einmalig(self):
+        client, code, _ = self.anmelden({"X-Leitstand-Benutzer": "chef"})
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": CLAUDE, "client_id": client["client_id"]}
+        s, _, b = self.anfrage("POST", "/konnektor/token", form={**form, "code_verifier": "falsch" * 10})
+        self.assertEqual((s, json.loads(b)["error"]), (400, "invalid_grant"))
+        s, _, _ = self.anfrage("POST", "/konnektor/token", form={**form, "code_verifier": "v" * 50})
+        self.assertEqual(s, 400, "Code ist nach dem ersten Versuch verbraucht")
+
+    def test_vertraulicher_client_braucht_geheimnis(self):
+        client = self.registrieren("client_secret_post")
+        client2, code, verifier = self.anmelden({"X-Leitstand-Benutzer": "chef"}, client)
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": CLAUDE,
+                "client_id": client["client_id"], "code_verifier": verifier}
+        self.assertEqual(self.anfrage("POST", "/konnektor/token", form=form)[0], 401)
+        _, code, verifier = self.anmelden({"X-Leitstand-Benutzer": "chef"}, client)
+        form.update(code=code, client_secret=client["client_secret"])
+        self.assertEqual(self.anfrage("POST", "/konnektor/token", form=form)[0], 200)
+
+    def test_erneuern_rotiert(self):
+        client, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        form = {"grant_type": "refresh_token", "refresh_token": t["refresh_token"], "client_id": client["client_id"]}
+        s, _, b = self.anfrage("POST", "/konnektor/token", form=form)
+        self.assertEqual(s, 200)
+        neu = json.loads(b)
+        self.assertNotEqual(neu["access_token"], t["access_token"])
+        self.assertEqual(self.anfrage("POST", "/konnektor/token", form=form)[0], 400, "altes Erneuerungstoken ist verbraucht")
+        self.assertEqual(self.mcp(neu["access_token"], "ping")[0], 200)
+
+    def test_token_nur_als_hash_gespeichert(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        roh = (self.tmp / "daten" / "tokens.json").read_text()
+        self.assertNotIn(t["access_token"], roh)
+        self.assertNotIn(t["refresh_token"], roh)
+
+    def test_entzug_wirkt_sofort(self):
+        _, t = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        self.assertEqual(self.mcp(t["access_token"], "ping")[0], 200)
+        datei = self.tmp / "leitstand" / "benutzer.json"
+        alt = datei.read_text()
+        d = json.loads(alt)
+        d["benutzer"]["kollege"]["konnektor"] = False
+        datei.write_text(json.dumps(d))
+        try:
+            self.assertEqual(self.mcp(t["access_token"], "ping")[0], 401)
+        finally:
+            datei.write_text(alt)
+
+    # ---- MCP und Werkzeuge
+    def test_initialize_und_liste_ohne_veraenderndes_werkzeug(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        s, _, d = self.mcp(t["access_token"], "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                               "clientInfo": {"name": "t", "version": "1"}})
+        self.assertEqual(d["result"]["protocolVersion"], "2025-06-18")
+        s, _, _ = self.anfrage("POST", "/mcp", {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                               kopf={"Authorization": f"Bearer {t['access_token']}"})
+        self.assertEqual(s, 202)
+        namen = {w["name"] for w in self.mcp(t["access_token"], "tools/list")[2]["result"]["tools"]}
+        self.assertEqual(namen, {"team_lage", "freigaben_offen", "auftrag_geben", "auftrag_status"})
+        self.assertFalse(namen & {"freigeben", "ablehnen", "senden"})
+        self.assertEqual(self.mcp(t["access_token"], "gibtsnicht")[2]["error"]["code"], -32601)
+
+    def test_auftrag_mit_eigenem_chatkonto_und_status(self):
+        _, t = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        vorher = len(Attrappe.posts)
+        text, fehler = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "mila", "auftrag": "Bitte Mieterliste prüfen"})
+        self.assertFalse(fehler, text)
+        post = Attrappe.posts[-1]
+        self.assertEqual((post["uid"], post["roomId"]), ("u-kollege", "r-mila"))
+        self.assertTrue(post["text"].startswith("Bitte Mieterliste prüfen") and post["text"].endswith("(Auftrag über Claude)"))
+        mid = f"m{vorher + 1}"
+        self.assertIn(mid, text)
+        text, _ = self.werkzeug(t["access_token"], "auftrag_status", {"auftrag_id": mid})
+        self.assertIn("Noch keine Antwort", text)
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila", "name": "Mila"}, "msg": "Erledigt, 12 Mieter.", "ts": "2026-12-16T09:00:00.000Z"}]
+        text, _ = self.werkzeug(t["access_token"], "auftrag_status", {"auftrag_id": mid})
+        self.assertIn("Erledigt, 12 Mieter.", text)
+        self.assertIn("10:00", text, "deutsche Zeit")
+        # fremde Auftraege sind nicht lesbar
+        _, t2 = self.token({"X-Leitstand-Benutzer": "chef"})
+        self.assertTrue(self.werkzeug(t2["access_token"], "auftrag_status", {"auftrag_id": mid})[1])
+
+    def test_kein_auftrag_ohne_mitgliedschaft(self):
+        _, t = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        text, fehler = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Kai", "auftrag": "x"})
+        self.assertTrue(fehler)
+        self.assertIn("keinen Auftrag", text)
+        self.assertTrue(self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "niemand", "auftrag": "x"})[1])
+
+    def test_lage_und_freigaben_nur_lesen(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, fehler = self.werkzeug(t["access_token"], "freigaben_offen")
+        self.assertFalse(fehler)
+        self.assertIn("Mieterhöhung Haus 3", text)
+        self.assertIn("aufgabe_anlegen", text)
+        self.assertNotIn("alt (", text, "erledigte Freigaben nicht")
+        self.assertIn(BASIS + "/", text)
+        self.assertEqual(Attrappe.lage_kopf, "chef", "Leitstand sieht die Person, nicht den Inhaber")
+        text, _ = self.werkzeug(t["access_token"], "team_lage")
+        self.assertIn("Mila (Verwaltung)", text)
+        self.assertIn("Offen im Leitstand: 3", text)
+
+    def test_protokoll_ohne_inhalt(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "GEHEIMER-INHALT-123"})
+        roh = (self.tmp / "daten" / "protokoll.jsonl").read_text()
+        self.assertIn('"werkzeug": "auftrag_geben"', roh)
+        self.assertNotIn("GEHEIMER-INHALT-123", roh)
+
+    def test_begrenzung(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        codes = [self.mcp(t["access_token"], "ping")[0] for _ in range(62)]
+        self.assertEqual(codes[-1], 429)
+
+
+if __name__ == "__main__":
+    unittest.main()

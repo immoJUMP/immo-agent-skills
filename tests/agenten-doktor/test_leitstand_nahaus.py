@@ -113,6 +113,17 @@ class LeitstandNahausTest(unittest.TestCase):
         self.assertEqual(self.post({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, "kollege"), 403)
         self.assertEqual(self.post({"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}, ""), 403)
 
+    def test_entscheidungen_nur_von_caddy(self):
+        ja = {"id": "N-0123456789", "pruefsumme": SUMME, "entscheidung": "ja"}
+        self.api.NUR_VON = "nicht-da.invalid"
+        try:
+            self.assertEqual(self.post(ja), 403, "andere Dienste im Netz (Konnektor) duerfen nicht entscheiden")
+            self.assertFalse((self.daten / "nahaus-freigaben" / "entscheidungen" / "N-0123456789.json").exists())
+            self.api.NUR_VON = "127.0.0.1"
+            self.assertEqual(self.post(ja), 200)
+        finally:
+            self.api.NUR_VON = ""
+
     def test_unbekannte_freigabe(self):
         self.assertEqual(self.post({"id": "N-ffffffffff", "pruefsumme": SUMME, "entscheidung": "nein"}), 404)
 

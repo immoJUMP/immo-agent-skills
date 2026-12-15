@@ -11,7 +11,8 @@ Sicherheit:
   (Google-Login ueber den Anmeldedienst). daten/leitstand/benutzer.json ordnet Google-Konten Personen zu und sagt,
   wer ausser dem Inhaber freigeben darf. Im Thread antworten darf nur INHABER_BENUTZER: der Leitstand schreibt dort
   mit dem Chat-Konto des Inhabers, andere Personen antworten mit ihrem eigenen Chat-Konto.
-- POST nur mit Content-Type application/json und X-Leitstand: 1, nur auf Karten aus dem aktuellen Stand.
+- POST nur mit Content-Type application/json und X-Leitstand: 1, nur auf Karten aus dem aktuellen Stand, und nur
+  von Caddy (LEITSTAND_NUR_VON): der Konnektor fuer Claude liegt im selben Netz und darf nur lesen.
 - Nahaus-Freigaben: die Nahaus-Wache legt schreibende Aufrufe in daten/leitstand/nahaus-freigaben/offen/ ab.
   Der Inhaber sieht Werkzeug und Daten und entscheidet; die Entscheidung (mit Pruefsumme) landet in
   entscheidungen/, die Wache fuehrt nur Aufrufe aus, deren Pruefsumme passt. Agenten kommen an keinen der Ordner.
@@ -30,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import threading
 import time
 import urllib.error
@@ -44,6 +46,9 @@ DATEN = Path(os.environ.get("LEITSTAND_DATEN", "/daten"))
 RC_URL = os.environ.get("RC_URL", "http://rocketchat:3000").rstrip("/")
 INHABER = os.environ.get("INHABER_BENUTZER", "inhaber")
 TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
+# Entscheidungen (POST) nur von diesem Rechner im Docker-Netz (Caddy). Andere Dienste im Netz "web", etwa der
+# Konnektor fuer Claude, duerfen nur lesen. Leer = keine Pruefung (Tests).
+NUR_VON = os.environ.get("LEITSTAND_NUR_VON", "").strip()
 CACHE_SEK = 20
 FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
 KALENDER_ID = re.compile(r"^K-[0-9a-f]{10}$")
@@ -557,6 +562,16 @@ def protokoll(eintrag: dict) -> None:
         f.write(json.dumps(eintrag, ensure_ascii=False) + "\n")
 
 
+def von_caddy(adresse: str) -> bool:
+    """Absender ist Caddy (Adresse ueber den Docker-DNS-Namen). Faellt die Aufloesung aus, gilt: nein."""
+    if not NUR_VON:
+        return True
+    try:
+        return adresse in {a[4][0] for a in socket.getaddrinfo(NUR_VON, None)}
+    except OSError:
+        return False
+
+
 def personen() -> dict:
     """benutzer.json: {"konten": {"mail@firma.de": "kennung"}, "benutzer": {"kennung": {"name": "...", "freigeben": true}}}."""
     try:
@@ -639,6 +654,8 @@ class Handler(BaseHTTPRequestHandler):
         pfad = urllib.parse.urlsplit(self.path).path
         if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender", "/api/browser", "/api/wichtig"):
             return self.senden(404, {"fehler": "unbekannt"})
+        if not von_caddy(self.client_address[0]):
+            return self.senden(403, {"fehler": "Entscheidungen nur ueber den Leitstand."})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
         if pfad == "/api/antwort" and self.benutzer() != INHABER:

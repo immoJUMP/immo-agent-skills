@@ -9,6 +9,9 @@
 	}
 }
 
+# Konnektor fuer Claude: an oder aus je nach KONNEKTOR (setzt der Doktor), genutzt in leitstand-google.caddy.
+import konnektor-{$KONNEKTOR:aus}.caddy
+
 # Leitstand (Entscheidungskarten). Anmeldung je nach LEITSTAND_ANMELDUNG (setzt der Doktor):
 #   passwort: Basic-Auth, zwei Konten (Inhaber entscheidet, DASH_BENUTZER liest)        leitstand-passwort.caddy
 #   google:   Anmeldedienst (oauth2-proxy) mit Google und Passwortfeld als Rueckfall    leitstand-google.caddy

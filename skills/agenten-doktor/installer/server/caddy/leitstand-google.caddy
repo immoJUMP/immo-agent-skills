@@ -11,6 +11,7 @@ route {
 	handle /oauth2/* {
 		reverse_proxy anmeldung:4180
 	}
+	import konnektor-offen
 	handle {
 		forward_auth anmeldung:4180 {
 			uri /oauth2/auth
@@ -20,6 +21,7 @@ route {
 				redir * /oauth2/sign_in?rd={uri} 302
 			}
 		}
+		import konnektor-angemeldet
 		handle_path /system/* {
 			root * /srv/start
 			file_server

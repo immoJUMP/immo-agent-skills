@@ -77,6 +77,19 @@ class CaddyKoepfeTest(unittest.TestCase):
             self.assertLess(route.index(f"request_header -{kopf}"), route.index("forward_auth"), kopf)
         self.assertIn("import leitstand-{$LEITSTAND_ANMELDUNG:passwort}.caddy", (CADDY / "Caddyfile").read_text())
 
+    def test_konnektor_offen_nur_seine_pfade_authorize_hinter_anmeldung(self):
+        go = (CADDY / "leitstand-google.caddy").read_text()
+        self.assertLess(go.index("request_header -X-Leitstand-Email"), go.index("import konnektor-offen"))
+        self.assertLess(go.index("import konnektor-offen"), go.index("forward_auth"))
+        self.assertLess(go.index("forward_auth"), go.index("import konnektor-angemeldet"))
+        an = (CADDY / "konnektor-an.caddy").read_text()
+        offen = an[an.index("(konnektor-offen)"):an.index("(konnektor-angemeldet)")]
+        self.assertNotIn("/konnektor/authorize", offen, "Zustimmung nur nach der Leitstand-Anmeldung")
+        self.assertNotIn("/api/", offen)
+        aus = (CADDY / "konnektor-aus.caddy").read_text()
+        self.assertNotIn("reverse_proxy", aus)
+        self.assertIn("import konnektor-{$KONNEKTOR:aus}.caddy", (CADDY / "Caddyfile").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,18 @@
+# Konnektor fuer Claude (MCP), nur im Google-Modus. Eingebunden aus dem Caddyfile, wenn KONNEKTOR=an (setzt der Doktor).
+# Offen ohne Leitstand-Anmeldung: MCP-Endpunkt (prueft selbst Bearer-Token) und OAuth-Metadaten, Registrierung, Token.
+# Hinter der Leitstand-Anmeldung: /konnektor/authorize (dort erlaubt die Person Claude den Zugriff).
+(konnektor-offen) {
+	@konnektor_offen path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /konnektor/register /konnektor/token
+	handle @konnektor_offen {
+		reverse_proxy konnektor:8090
+	}
+}
+
+(konnektor-angemeldet) {
+	handle /konnektor/authorize {
+		reverse_proxy konnektor:8090 {
+			header_up X-Leitstand-Benutzer {http.request.header.X-Auth-Request-User}
+			header_up X-Leitstand-Email {http.request.header.X-Auth-Request-Email}
+		}
+	}
+}

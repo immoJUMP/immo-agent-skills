@@ -37,6 +37,7 @@ services:
       INHABER_BENUTZER: ${LEITSTAND_INHABER:-inhaber}
       INHABER_PASS_HASH: ${LEITSTAND_PASS_HASH:?LEITSTAND_PASS_HASH fehlt}
       LEITSTAND_ANMELDUNG: ${LEITSTAND_ANMELDUNG:-passwort}
+      KONNEKTOR: ${KONNEKTOR:-aus}
     volumes:
       - ./installer/caddy:/etc/caddy:ro
       - ./daten/start:/srv/start:ro
@@ -75,6 +76,7 @@ services:
       ADMIN_EMAIL: ${RC_ADMIN_EMAIL:-doktor@example.invalid}
       ADMIN_PASS: ${RC_ADMIN_PASS:?RC_ADMIN_PASS fehlt}
       CREATE_TOKENS_FOR_USERS: "true"
+      CREATE_TOKENS_FOR_USERS_SECRET: ${RC_TOKEN_GEHEIMNIS:-}  # Chat-Zugaenge fuer den Konnektor (doktor konnektor)
       OVERWRITE_SETTING_Show_Setup_Wizard: completed
       OVERWRITE_SETTING_Accounts_RegistrationForm: Disabled
       OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_By_Email_Auto_Opt_In: "false"
@@ -106,6 +108,7 @@ services:
     environment:
       INHABER_BENUTZER: ${LEITSTAND_INHABER:-inhaber}
       RC_URL: http://rocketchat:3000
+      LEITSTAND_NUR_VON: caddy  # Entscheidungen (POST) nimmt der Leitstand nur von Caddy an
     env_file:
       - path: ./geheim/leitstand.env
         required: false
@@ -150,6 +153,31 @@ services:
     deploy:
       resources:
         limits: { memory: 64m }
+    networks: [web]
+
+  # Konnektor fuer Claude (MCP mit OAuth). Nur mit Profil "konnektor" (konfig KONNEKTOR=ja und Google-Anmeldung an).
+  # Liest Personen und Agenten aus daten/leitstand (nur lesen), schreibt Auftraege mit dem Chat-Konto der Person
+  # (geheim/konnektor-chat.json, vom Doktor). Kein Werkzeug gibt frei oder sendet.
+  konnektor:
+    image: python:3.12-alpine
+    profiles: [konnektor]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/konnektor.py"]
+    user: "65534:65534"
+    read_only: true
+    environment:
+      KONNEKTOR_DOMAIN: ${DOMAIN}
+      RC_URL: http://rocketchat:3000
+      LEITSTAND_URL: http://leitstand:8080
+    volumes:
+      - ./installer/konnektor:/app:ro
+      - ./daten/konnektor:/daten
+      - ./daten/leitstand:/leitstand:ro
+      - ./geheim/konnektor:/geheim:ro
+    deploy:
+      resources:
+        limits: { memory: 128m }
     networks: [web]
 
   dateien:

@@ -254,6 +254,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
         profile += ["--profile", "browser"]
     if google_anmeldung_bereit():
         profile += ["--profile", "anmeldung"]
+    if konnektor_an(k):
+        profile += ["--profile", "konnektor"]
     if telegram_genutzt():
         profile += ["--profile", "telegram"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
@@ -1871,6 +1873,8 @@ def basis_vorbereiten(k: dict) -> None:
     compose_env["LEITSTAND_PASS_HASH"] = g["LEITSTAND_PASS_HASH"].replace("$", "$$")
     compose_env["RC_ADMIN_PASS"] = g["RC_ADMIN_PASS"]
     compose_env["LEITSTAND_ANMELDUNG"] = "google" if google_anmeldung_schreiben(k) else "passwort"
+    compose_env["RC_TOKEN_GEHEIMNIS"] = rc_token_geheimnis()
+    compose_env["KONNEKTOR"] = "an" if konnektor_an(k) else "aus"
     schreibe_env(BASIS / ".env", compose_env, "Fuer docker compose, vom Doktor erzeugt.")
 
 
@@ -1936,9 +1940,7 @@ def cmd_google_anmeldung(a):
     erlaubte Adressen und Passwort-Konten auf. Ohne Client bleibt alles beim Passwort."""
     k = konfig()
     an = google_anmeldung_schreiben(k)
-    env = BASIS / ".env"
-    zeilen = [z for z in env.read_text().splitlines() if not z.startswith("LEITSTAND_ANMELDUNG=")] if env.exists() else []
-    sicher_schreiben(env, "\n".join(zeilen + [f"LEITSTAND_ANMELDUNG={'google' if an else 'passwort'}"]) + "\n", 0o600)
+    env_setzen({"LEITSTAND_ANMELDUNG": "google" if an else "passwort", "KONNEKTOR": "an" if konnektor_an(k) else "aus"})
     if an:
         compose("up", "-d", "anmeldung", timeout=600)
         compose("restart", "anmeldung", timeout=120)
@@ -1953,6 +1955,103 @@ def cmd_google_anmeldung(a):
              f"Passwort-Rueckfall: {k.get('LEITSTAND_PASSWORT_RUECKFALL', 'ja')}"])
     info("Leitstand-Anmeldung: " + ("Google (mit Passwortfeld, solange LEITSTAND_PASSWORT_RUECKFALL=ja)." if an else
                                     "Passwort. Fuer Google zuerst LEITSTAND_GOOGLE_CLIENT_ID und _SECRET setzen."))
+
+
+def env_setzen(werte: dict) -> None:
+    """Einzelne Werte in BASIS/.env (Compose-Interpolation) setzen, ohne die Basis neu vorzubereiten."""
+    env = BASIS / ".env"
+    zeilen = [z for z in env.read_text().splitlines() if z.split("=", 1)[0] not in werte] if env.exists() else []
+    sicher_schreiben(env, "\n".join(zeilen + [f"{kk}={vv}" for kk, vv in werte.items()]) + "\n", 0o600)
+
+
+# ---------------------------------------------------------------- Konnektor fuer Claude
+# MCP-Server (installer/konnektor), mit dem Menschen im Team das Agenten-Team aus Claude steuern: Auftraege geben,
+# Status lesen, Lage und offene Freigaben sehen. Kein Werkzeug gibt frei oder sendet. An mit konfig KONNEKTOR=ja,
+# nur zusammen mit der Google-Anmeldung (die Seite "Zugriff erlauben" liegt hinter der Leitstand-Anmeldung).
+# Wer ihn nutzen darf: daten/leitstand/benutzer.json, Person mit "konnektor": true und "chat": <Rocket.Chat-Name>.
+# Auftraege schreibt er mit dem Chat-Konto der Person; den Zugang stellt der Doktor aus (users.createToken, gilt
+# 90 Tage, wird bei jedem Abgleich geprueft und erneuert).
+KONNEKTOR_UID = 65534
+
+
+def konnektor_an(k: dict) -> bool:
+    return k.get("KONNEKTOR", "nein") == "ja" and google_anmeldung_bereit()
+
+
+def rc_token_geheimnis() -> str:
+    """Geheimnis fuer users.createToken (Rocket.Chat-Umgebung CREATE_TOKENS_FOR_USERS_SECRET)."""
+    g = geheim()
+    if not g.get("RC_TOKEN_GEHEIMNIS"):
+        geheim_setzen("RC_TOKEN_GEHEIMNIS", zufall(32))
+        g = geheim()
+    return g["RC_TOKEN_GEHEIMNIS"]
+
+
+def konnektor_einrichten(k: dict) -> list:
+    """Datenordner und Chat-Zugaenge der Personen (geheim/konnektor/chat.json, nur fuer den Konnektor lesbar)."""
+    daten = DATEN / "konnektor"
+    daten.mkdir(parents=True, exist_ok=True)
+    os.chmod(daten, 0o700)
+    besitz_setzen(daten, KONNEKTOR_UID)
+    ordner = GEHEIM_DIR / "konnektor"
+    ordner.mkdir(parents=True, exist_ok=True)
+    datei = ordner / "chat.json"
+    try:
+        alt = json.loads(datei.read_text())
+    except (OSError, ValueError):
+        alt = {}
+    try:
+        personen = json.loads((DATEN / "leitstand" / "benutzer.json").read_text()).get("benutzer") or {}
+    except (OSError, ValueError):
+        personen = {}
+    rc = RocketChat()
+    rc.warten()
+    rc.kopf = rc.anmelden(k.get("RC_ADMIN_BENUTZER", "doktor"), geheim()["RC_ADMIN_PASS"])
+    neu, meldungen = {}, []
+    for kennung, b in personen.items():
+        if not isinstance(b, dict) or b.get("konnektor") is not True or not b.get("chat"):
+            continue
+        u = rc.benutzer(str(b["chat"]))
+        if not u:
+            meldungen.append(f"{kennung}: Chat-Konto {b['chat']} fehlt")
+            continue
+        z = alt.get(kennung) or {}
+        if z.get("user_id") == u["_id"] and rc.token_gueltig(u["_id"], z.get("token", "")):
+            neu[kennung] = z
+            continue
+        s_, d_ = rc.api("POST", "users.createToken", {"userId": u["_id"], "secret": rc_token_geheimnis()})
+        if s_ != 200 or not d_.get("success"):
+            meldungen.append(f"{kennung}: Chat-Zugang nicht ausgestellt ({str(d_.get('error', s_))[:120]})")
+            continue
+        neu[kennung] = {"user_id": d_["data"]["userId"], "token": d_["data"]["authToken"], "chat": str(b["chat"])}
+        logbuch(f"Konnektor: Chat-Zugang fuer {kennung} ausgestellt", ["gilt 90 Tage, wird beim Abgleich erneuert"], "aufbau")
+    sicher_schreiben(datei, json.dumps(neu, indent=1), 0o400)
+    os.chmod(ordner, 0o500)
+    besitz_setzen(ordner, KONNEKTOR_UID)
+    return meldungen
+
+
+def cmd_konnektor(a):
+    """Konnektor fuer Claude einschalten, auffrischen (Chat-Zugaenge) oder alle Claude-Verbindungen abmelden."""
+    k = konfig()
+    if a.abmelden:
+        (DATEN / "konnektor" / "tokens.json").unlink(missing_ok=True)
+        logbuch("Konnektor: alle Claude-Verbindungen abgemeldet", ["Token geloescht, Claude muss neu verbinden"], "sicherheit")
+        return info("Alle Claude-Verbindungen abgemeldet. In Claude den Konnektor neu verbinden.")
+    an = konnektor_an(k)
+    env_setzen({"RC_TOKEN_GEHEIMNIS": rc_token_geheimnis(), "KONNEKTOR": "an" if an else "aus"})
+    compose("up", "-d", "rocketchat", timeout=900)  # startet nur neu, wenn sich die Umgebung geaendert hat
+    meldungen = []
+    if an:
+        meldungen = konnektor_einrichten(k)
+        compose("up", "-d", "--force-recreate", "konnektor", timeout=600)
+    else:
+        run(["docker", "rm", "-f", "agenten-konnektor-1"], check=False)
+    compose("up", "-d", "--force-recreate", "caddy", timeout=600)
+    logbuch("Konnektor " + ("an" if an else "aus"), meldungen or ["ohne Befund"], "aufbau")
+    for m in meldungen:
+        info("Achtung: " + m)
+    info(f"Konnektor {'an: in Claude als eigenen Konnektor https://' + k.get('DOMAIN', '') + '/mcp hinzufuegen' if an else 'aus (KONNEKTOR=ja in konfig.env und Google-Anmeldung noetig)'}.")
 
 
 def mietjump_einrichten(k: dict, defs: dict) -> None:
@@ -2314,6 +2413,12 @@ def alle_ausrollen(k: dict, defs: dict, erzwingen_rc: bool = False) -> list:
     compose_agenten_schreiben(defs, k)
     compose("up", "-d", "--remove-orphans", timeout=1800)
     leitstand_einrichten(k, defs, rci)
+    if konnektor_an(k):
+        try:
+            for m in konnektor_einrichten(k):
+                berichte.append("Konnektor: " + m)
+        except Exception as e:  # noqa: BLE001  der Konnektor darf das Ausrollen nie blockieren
+            berichte.append(f"Konnektor: Chat-Zugaenge nicht geprueft ({str(e)[:150]})")
     neu = [s for s in defs if f"agent-{s}" not in laufend]
     for s in geaendert:
         if f"agent-{s}" in laufend:
@@ -4220,6 +4325,9 @@ def main():
     ap = argparse.ArgumentParser(prog="doktor", description="Betrieb des Agenten-Servers")
     sub = ap.add_subparsers(dest="befehl", required=True)
     sub.add_parser("installieren").set_defaults(f=cmd_installieren)
+    s = sub.add_parser("konnektor", help="Konnektor fuer Claude einschalten/auffrischen")
+    s.add_argument("--abmelden", action="store_true", help="alle Claude-Verbindungen abmelden")
+    s.set_defaults(f=cmd_konnektor)
     sub.add_parser("google-anmeldung", help="Google-Anmeldung vor dem Leitstand einschalten oder auffrischen").set_defaults(f=cmd_google_anmeldung)
     s = sub.add_parser("abgleich")
     s.add_argument("--alles", action="store_true", help="alle Agenten neu rendern")
