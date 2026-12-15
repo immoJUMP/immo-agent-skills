@@ -530,6 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.oauth_fehler(400, "invalid_client_metadata")
         uris = d.get("redirect_uris") or []
         if not isinstance(uris, list) or not uris or any(u not in REDIRECTS for u in uris):
+            protokoll({"ereignis": "registrierung_abgelehnt",
+                       "weiterleitung": [str(u)[:120] for u in uris[:3]] if isinstance(uris, list) else "?"})
             return self.oauth_fehler(400, "invalid_redirect_uri", "Nur Weiterleitungen zu Claude sind erlaubt.")
         methode = d.get("token_endpoint_auth_method") or "client_secret_basic"
         if methode not in ("none", "client_secret_post", "client_secret_basic"):
