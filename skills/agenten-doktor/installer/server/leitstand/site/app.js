@@ -25,11 +25,22 @@ function melden(text, fehler = false) {
   clearTimeout(melden.t); melden.t = setTimeout(() => (m.hidden = true), 4000);
 }
 
+// Lage/Vorschlag: Stichpunkte mit " · " getrennt werden eine Liste (Emoji vorne bleibt als Bild stehen).
 function feld(el, label, text) {
   el.textContent = "";
   if (!text) { el.hidden = true; return; }
-  const b = document.createElement("b"); b.textContent = label + ": ";
-  el.append(b, document.createTextNode(text)); el.hidden = false;
+  const b = document.createElement("b"); b.textContent = label;
+  const punkte = text.split(/\s+·\s+/).map(t => t.trim()).filter(Boolean);
+  if (punkte.length < 2) { b.textContent += ": "; el.append(b, document.createTextNode(text)); el.hidden = false; el.classList.remove("punkte"); return; }
+  const ul = document.createElement("ul");
+  punkte.forEach(p => {
+    const li = document.createElement("li");
+    const m = p.match(/^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*(.*)$/u);
+    const bild = document.createElement("span"); bild.className = "bild"; bild.textContent = m ? m[1] : "•";
+    const t = document.createElement("span"); t.textContent = m ? m[2] : p;
+    li.append(bild, t); ul.append(li);
+  });
+  el.classList.add("punkte"); el.append(b, ul); el.hidden = false;
 }
 
 function chatLink(k) {
@@ -192,7 +203,8 @@ function entwurfBauen(e) {
   kopf.append(marke, ag, al);
   const t = document.createElement("h3"); t.className = "titel"; t.textContent = e.betreff || "(ohne Betreff)";
   const an = document.createElement("p"); an.className = "vorgang";
-  an.textContent = `An ${e.an} · ` + (e.grund === "antwort-an-absender" ? `Antwort an den Absender (DMARC ${e.dmarc})` : "Adresse von der festen Liste");
+  an.textContent = `An ${e.an}` + (e.grund === "antwort-an-absender" ? " · Antwort auf seine Mail" : "");
+  el.title = `Prüfsumme ${e.pruefsumme.slice(0, 12)}` + (e.dmarc ? ` · DMARC ${e.dmarc}` : "");
   const text = document.createElement("pre"); text.className = "entwurftext"; text.textContent = e.text;
   el.append(kopf, t, an, text);
   if (e.ergebnis) { const p = document.createElement("p"); p.className = "lage"; p.textContent = e.ergebnis; el.append(p); }
@@ -210,7 +222,7 @@ function entwurfBauen(e) {
   const fuss = document.createElement("div"); fuss.className = "fuss";
   const a = document.createElement("a"); a.href = "https://mail.google.com/mail/#drafts"; a.target = "_blank"; a.rel = "noopener";
   a.textContent = wartet ? "In Gmail ändern" : "In Gmail ansehen";
-  fuss.append(a, document.createTextNode(` · Prüfsumme ${e.pruefsumme.slice(0, 12)}`));
+  fuss.append(a);
   el.append(fuss);
   return el;
 }
@@ -245,11 +257,14 @@ function nahausBauen(f) {
   const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${f.emoji} ${f.agent_name}`;
   const al = document.createElement("span"); al.className = "alter"; al.textContent = alter(f.zeit);
   kopf.append(marke, ag, al);
-  const t = document.createElement("h3"); t.className = "titel"; t.textContent = kal ? "Termin im Verwaltungskalender anlegen" : f.werkzeug;
+  const a = argumente(f);
+  const t = document.createElement("h3"); t.className = "titel"; t.textContent = freigabeTitel(f);
   const v = document.createElement("p"); v.className = "vorgang";
-  v.textContent = kal ? `${f.id} · trägt in den Kalender ein, lädt die genannten Gäste ein` : `${f.id} · schreibt in Nahaus`;
+  v.textContent = kal ? "Neuer Termin im Verwaltungskalender" : `${werkzeugName(f.werkzeug)} in Nahaus`;
+  el.title = `${f.id} · Prüfsumme ${f.pruefsumme.slice(0, 12)}`;
   el.append(kopf, t, v);
-  if (f.argumente) { const pre = document.createElement("pre"); pre.className = "entwurftext"; pre.textContent = f.argumente; el.append(pre); }
+  if (a) el.append(kal ? terminAngaben(a) : nahausAngaben(a));
+  else if (f.argumente) { const pre = document.createElement("pre"); pre.className = "entwurftext"; pre.textContent = f.argumente; el.append(pre); }
   if (f.ergebnis) { const e = document.createElement("p"); e.className = "lage"; e.textContent = f.ergebnis; el.append(e); }
   const fuss = document.createElement("div"); fuss.className = "fuss";
   if (f.stand === "wartet" && lage.darf_freigeben && f.vollstaendig) {
@@ -260,11 +275,95 @@ function nahausBauen(f) {
     nein.onclick = () => nahausEntscheiden(f, "nein", knoepfe);
     const opt = document.createElement("div"); opt.className = "optionen"; opt.append(ja, nein); el.append(opt);
   } else if (f.stand === "wartet") {
-    fuss.append(document.createTextNode(lage.darf_freigeben ? "Zu groß zum Prüfen, nur Ablehnen im Chat · " : "Nur lesen · "));
+    fuss.append(document.createTextNode(lage.darf_freigeben ? "Zu groß zum Prüfen, nur Ablehnen im Chat" : "Nur lesen"));
   }
-  fuss.append(document.createTextNode(`Prüfsumme ${f.pruefsumme.slice(0, 12)}`));
-  el.append(fuss);
+  if (fuss.childNodes.length) el.append(fuss);
   return el;
+}
+
+// Freigaben lesbar machen: Argumente als Angaben statt JSON. Unbekanntes bleibt als Text sichtbar.
+function argumente(f) {
+  if (!f.argumente) return null;
+  try { const a = JSON.parse(f.argumente); return a && typeof a === "object" && !Array.isArray(a) ? a : null; } catch { return null; }
+}
+const gross = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+const VERB = { post: "anlegen", create: "anlegen", put: "ändern", patch: "ändern", update: "ändern", delete: "löschen" };
+const DING = { tasks: "Aufgabe", task: "Aufgabe", notes: "Notiz", comments: "Kommentar", tickets: "Ticket", contacts: "Kontakt",
+  documents: "Dokument", files: "Datei", tenants: "Mieter", properties: "Objekt", units: "Einheit", appointments: "Termin",
+  damages: "Schaden", defects: "Mangel", invoices: "Rechnung", contracts: "Vertrag", meters: "Zähler", readings: "Zählerstand" };
+function werkzeugName(w) {
+  const m = String(w || "").match(/(post|put|patch|delete|create|update)_(?:api_)?(?:v\d+_)?(.+)$/i);
+  if (!m) return gross(String(w || "Nahaus-Eintrag").replace(/^nahaus[_.-]?/i, "").replace(/[_-]+/g, " "));
+  const teile = m[2].split("_").filter(t => !/^\d+$/.test(t) && !/^(id|by)$/.test(t));
+  const ding = teile.map(t => DING[t.toLowerCase()]).filter(Boolean).pop() || gross(teile.join(" "));
+  return `${ding} ${VERB[m[1].toLowerCase()]}`;
+}
+function freigabeTitel(f) {
+  const a = argumente(f) || {};
+  if (f.id.startsWith("K-")) return a.titel || "Neuer Termin";
+  const b = a.body && typeof a.body === "object" ? a.body : a;
+  return b.title || b.titel || b.subject || b.name || werkzeugName(f.werkzeug);
+}
+const ICON = {
+  zeit: '<path d="M8 2v4M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/>',
+  ort: '<path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  gaeste: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9"/><path d="M16 3.1a4 4 0 0 1 0 7.8"/>',
+  text: '<path d="M17 6H3M21 12H3M15 18H3"/>',
+  punkt: '<circle cx="12" cy="12" r="1.5"/>',
+};
+function angabe(icon, text, leise = false) {
+  const z = document.createElement("div"); z.className = "angabe" + (leise ? " leise" : "");
+  z.innerHTML = `<svg class="i" viewBox="0 0 24 24">${ICON[icon] || ICON.punkt}</svg><span></span>`;
+  z.lastChild.textContent = text; return z;
+}
+function zeitspanne(beginn, ende) {
+  const b = new Date(beginn), e = ende ? new Date(ende) : null;
+  if (isNaN(b)) return [beginn, ende].filter(Boolean).join(" bis ");
+  const nurTag = /^\d{4}-\d{2}-\d{2}$/.test(String(beginn));
+  const tag = b.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+  if (nurTag) return `${tag}, ganztägig`;
+  const uhr = d => d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  if (!e || isNaN(e)) return `${tag}, ${uhr(b)} Uhr`;
+  return e.toDateString() === b.toDateString() ? `${tag}, ${uhr(b)} bis ${uhr(e)} Uhr`
+    : `${tag}, ${uhr(b)} Uhr bis ${e.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "short" })} ${uhr(e)} Uhr`;
+}
+function terminAngaben(a) {
+  const box = document.createElement("div"); box.className = "angaben";
+  box.append(angabe("zeit", zeitspanne(a.beginn, a.ende)));
+  if (a.ort) box.append(angabe("ort", a.ort));
+  const g = Array.isArray(a.gaeste) ? a.gaeste : [];
+  box.append(angabe("gaeste", g.length ? `Lädt ein: ${g.join(", ")}` : "Ohne Gäste, niemand bekommt eine Einladung", !g.length));
+  if (a.beschreibung) box.append(angabe("text", a.beschreibung));
+  return box;
+}
+function wert(v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (Array.isArray(v)) return v.map(wert).filter(Boolean).join(", ");
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${feldname(k)}: ${wert(x)}`).join(" · ");
+  if (v === true) return "ja";
+  if (v === false) return "nein";
+  return String(v);
+}
+const FELDNAME = { title: "Titel", description: "Beschreibung", body: "Inhalt", text: "Text", note: "Notiz", duedate: "Fällig am",
+  due: "Fällig am", deadline: "Frist", assignee: "Zuständig", assigneeid: "Zuständig", assigned_to: "Zuständig", priority: "Priorität",
+  status: "Status", propertyid: "Objekt", property: "Objekt", unitid: "Einheit", unit: "Einheit", contactid: "Kontakt", tenantid: "Mieter",
+  category: "Kategorie", type: "Art", startdate: "Beginn", enddate: "Ende", amount: "Betrag", subject: "Betreff", name: "Name" };
+const feldname = k => FELDNAME[String(k).toLowerCase().replace(/[_-]/g, "")] || FELDNAME[String(k).toLowerCase()]
+  || gross(String(k).replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase());
+function nahausAngaben(a) {
+  const box = document.createElement("div"); box.className = "angaben";
+  const b = a.body && typeof a.body === "object" && !Array.isArray(a.body) ? { ...a, ...a.body } : a;
+  delete b.body;
+  const titel = b.title || b.titel || b.subject || b.name;
+  Object.entries(b).forEach(([k, v]) => {
+    if (titel && v === titel) return;  // steht schon als Ueberschrift
+    const w = wert(v); if (!w) return;
+    const z = document.createElement("div"); z.className = "angabe paar";
+    z.innerHTML = "<small></small><span></span>";
+    z.firstChild.textContent = feldname(k); z.lastChild.textContent = w;
+    box.append(z);
+  });
+  return box;
 }
 
 function wiedervorlagenBauen(ziel, wv) {
@@ -338,7 +437,7 @@ function eintragBauen(k) {
   $(".wer", r).textContent = k.emoji || "🤖";
   const art = k._art === "entwurf" ? "Mail-Entwurf" : k._art === "freigabe" ? (k.id.startsWith("K-") ? "Termin-Freigabe" : "Nahaus-Freigabe")
     : k.status === "antwort" ? "Antwort da" : k.status === "rueckfrage" ? "Rückfrage gestellt" : "Entscheidung";
-  $(".t", r).textContent = k._art === "entwurf" ? (k.betreff || "(ohne Betreff)") : k._art === "freigabe" ? (k.id.startsWith("K-") ? "Termin anlegen" : k.werkzeug) : k.titel;
+  $(".t", r).textContent = k._art === "entwurf" ? (k.betreff || "(ohne Betreff)") : k._art === "freigabe" ? freigabeTitel(k) : k.titel;
   $(".u", r).textContent = `${k.agent_name} · ${art} · ${alter(k.zeit)}`;
   r.onclick = () => { aufgeklappt.has(id) ? aufgeklappt.delete(id) : aufgeklappt.add(id); zeichnen(); };
   e.append(r);
