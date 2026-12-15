@@ -163,3 +163,5 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .punkte .bild{width:22px;flex:none;text-align:center;font-size:1.05rem;line-height:1.3}
 .vorschlag.punkte li{font-weight:600}
 .mehr .vorschlag.punkte{border-top:1px solid var(--linie);padding-top:10px}
+.eigene.leer button{display:none}
+.eigene.leer input{flex:1 1 100%}

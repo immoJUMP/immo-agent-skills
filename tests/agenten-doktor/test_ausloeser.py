@@ -202,6 +202,30 @@ class AusloeserTest(unittest.TestCase):
             self.assertEqual(self.d.notfall_stichwort(text), erwartet, text)
         self.assertEqual(self.d.notfall_stichwort("Schimmel im Bad", ["Schimmel"]), "Schimmel")
 
+    def test_notfall_ohne_geschaeftspost(self):
+        p = self.d.notfall_pruefen
+        self.assertEqual(p("Wasserschaden im Bad", "Bitte schnell kommen"), "Wasserschaden")
+        self.assertEqual(p("Hilfe", "Bei uns ist ein Rohrbruch, alles nass"), "Rohrbruch")
+        self.assertEqual(p("Rechnung Rohrbruch 27.11.", "Anbei die Rechnung"), "")
+        self.assertEqual(p("MFH am Park, Bauvorbescheid", "Brand"), "")
+        self.assertEqual(p("Ihr Objekt", "Unser Angebot: Brand schutz geprueft"), "")
+        self.assertEqual(p("Heizung kaputt", "Ich lege das Angebot bei"), "Heizungsausfall")
+
+
+    def test_technik_an_betreuer_sonst_gruppe(self):
+        gesendet = []
+        alt, alt_m = self.d._telegram_senden, self.d.telegram_meldung
+        self.d._telegram_senden = lambda chat, text, wer: gesendet.append(chat)
+        self.d.telegram_meldung = lambda text: gesendet.append("gruppe")
+        try:
+            self.d.KONFIG.write_text("MELDE_TELEGRAM_CHAT=-100\nTECHNIK_TELEGRAM_CHAT=42\n")
+            self.d.telegram_technik("x")
+            self.d.KONFIG.write_text("MELDE_TELEGRAM_CHAT=-100\n")
+            self.d.telegram_technik("y")
+        finally:
+            self.d._telegram_senden, self.d.telegram_meldung = alt, alt_m
+        self.assertEqual(gesendet, ["42", "gruppe"])
+
     def test_neue_suche_merkt_bestand_neu(self):
         """Archivierte Mails (z. B. Postscan, vom alten Agenten schon einsortiert) zaehlen mit; nach einem Wechsel der
         Suche wird der Bestand nur gemerkt, nicht nachgemeldet."""

@@ -109,6 +109,9 @@ function karteBauen(k) {
     el.querySelectorAll(".aktionen .knopf").forEach(b => { b.onclick = () => antworten(k, b.dataset.text, knoepfe); knoepfe.push(b); });
     const form = $(".eigene", el), inp = $("input", form), frage = $(".frage", form);
     knoepfe.push($("button[type=submit]", form), frage);
+    // Rückfrage und Antworten erscheinen erst, wenn etwas im Feld steht.
+    const leer = () => form.classList.toggle("leer", !inp.value.trim());
+    inp.addEventListener("input", leer); leer();
     form.onsubmit = ev => { ev.preventDefault(); const t = inp.value.trim(); if (t) antworten(k, t, knoepfe); };
     frage.onclick = () => {
       const t = inp.value.trim();

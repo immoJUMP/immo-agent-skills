@@ -1574,6 +1574,15 @@ def telegram_meldung(text: str) -> None:
         telegram_an_eigentuemer(text)
 
 
+def telegram_technik(text: str) -> None:
+    """Betriebsstoerungen gehen an den Betreuer (TECHNIK_TELEGRAM_CHAT), nicht in die Gruppe des Eigentuemers."""
+    k = konfig()
+    if k.get("TECHNIK_TELEGRAM_CHAT", "").strip():
+        _telegram_senden(k["TECHNIK_TELEGRAM_CHAT"].strip(), text, "Technik-Chat")
+    else:
+        telegram_meldung(text)
+
+
 def pr_titel(nummer: int, k: dict) -> tuple:
     """(titel, pfade, kopf_sha) eines PR. Der Bestaetigungscode wird an kopf_sha gebunden."""
     if repo_url(k):
@@ -2272,6 +2281,25 @@ NOTFALL_MUSTER = [
 ]
 
 
+# Geschaeftspost mit Notfallwoertern (Rechnung ueber einen Rohrbruch, Expose mit Brandschutz) ist kein Notfall
+# fuers Handy. Solche Mails liest der Agent normal und legt bei Bedarf eine Karte an, ohne Push.
+GESCHAEFTSPOST = re.compile(
+    r"\b(rechnung|gutschrift|angebot|kostenvoranschlag|expos[eé]|auftragsbest[äa]tigung|mahnung|zahlungserinnerung"
+    r"|newsletter|abrechnung|bestellung|lieferschein|vertragsentwurf|bauvorbescheid|baugenehmigung)", re.I)
+
+
+def notfall_pruefen(betreff: str, text: str, extra: list | None = None) -> str:
+    """Stichwort fuer den sofortigen Telegram-Alarm, sonst ''. Steht ein Notfallwort im Betreff, zaehlt nur,
+    ob der Betreff nach Geschaeftspost klingt. Steht es nur im Text, darf die ganze Mail nicht nach Geschaeftspost klingen."""
+    if GESCHAEFTSPOST.search(betreff or ""):
+        return ""
+    stw = notfall_stichwort(betreff, extra)
+    if stw:
+        return stw
+    stw = notfall_stichwort(text, extra)
+    return "" if (not stw or GESCHAEFTSPOST.search(text or "")) else stw
+
+
 def notfall_stichwort(text: str, extra: list | None = None) -> str:
     t = (text or "").lower()
     for name, muster in NOTFALL_MUSTER:
@@ -2560,7 +2588,7 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
                 if eintrag["notfall"] is None:
                     mail = mail_auswerten(wache_lesen(f"messages/{i}?format=full"))
                     stw = "" if mail["rundschreiben"] else \
-                        notfall_stichwort(f"{mail['betreff']}\n{ohne_zitat(mail['text'])}", extra)
+                        notfall_pruefen(mail['betreff'], ohne_zitat(mail['text']), extra)
                     eintrag["notfall"] = stw
                     eintrag["taeuschung"] = "" if mail["rundschreiben"] else \
                         taeuschung_muster(f"{mail['betreff']}\n{ohne_zitat(mail['text'])}")
@@ -3393,7 +3421,7 @@ def stoerung_melden(k: dict, defs: dict, erg: list) -> None:
             f"Was du tun musst: Öffne Claude Code und schreib: Doktor, Pflege für {k.get('DOMAIN') or 'meinen Server'}. "
             "Bis dahin können einzelne Agenten ausfallen. Diese Nachricht kommt einmal je Störung.")
     try:
-        telegram_meldung(text)
+        telegram_technik(text)
         logbuch("Stoerung an den Eigentuemer gemeldet", [f"rot seit {st.get('seit', '?')}: {', '.join(rot)}"], "reparatur")
     except Exception as e:  # nie die Selbstreparatur abbrechen, nur protokollieren
         logbuch("Stoerungsmeldung an den Eigentuemer nicht zugestellt", [str(e)[:200]], "reparatur")
