@@ -171,6 +171,20 @@ class PatchTest(unittest.TestCase):
         self.assertTrue(asyncio.run(adapter.delete_message("raum", "m1")))
         self.assertEqual(adapter.geloescht, [("chat.delete", {"roomId": "raum", "msgId": "m1"})])
 
+    def test_loeschen_schon_beim_laden(self):
+        # Hermes prueft delete_message vor dem ersten Fortschritt: das Plugin muss es beim Laden setzen.
+        rc_mod = types.ModuleType("hermes_plugins.rocketchat_platform.adapter")
+
+        class RocketchatAdapter:
+            async def _api_post(self, pfad, daten):
+                return {"success": True}
+
+        rc_mod.RocketchatAdapter = RocketchatAdapter
+        sys.modules[rc_mod.__name__] = rc_mod
+        self.addCleanup(sys.modules.pop, rc_mod.__name__, None)
+        self._mit_fake()
+        self.assertEqual(RocketchatAdapter.delete_message.__name__, "_rc_delete_message")
+
     def test_ohne_fortschritt_keine_zeilen(self):
         p, TurnRunner, _ = self._mit_fake()
         ctx = _Ctx()

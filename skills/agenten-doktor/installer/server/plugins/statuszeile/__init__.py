@@ -148,13 +148,25 @@ async def _rc_delete_message(self, chat_id: str, message_id: str) -> bool:
     return isinstance(data, dict) and data.get("success") is True
 
 
-def _loeschen_nachruesten(adapter: Any) -> None:
-    cls = type(adapter)
+def _klasse_nachruesten(cls: Any) -> None:
     if getattr(cls, "_statuszeile_loeschen", False):
         return
-    if cls.__name__.lower().startswith("rocketchat") and hasattr(cls, "_api_post"):
+    if isinstance(cls, type) and cls.__name__.lower().startswith("rocketchat") and hasattr(cls, "_api_post"):
         cls.delete_message = _rc_delete_message
         cls._statuszeile_loeschen = True
+
+
+def _loeschen_nachruesten(adapter: Any) -> None:
+    _klasse_nachruesten(type(adapter))
+
+
+def _rc_adapter_suchen() -> None:
+    """Hermes prueft zu Beginn jeder Runde, ob der Adapter loeschen kann. Deshalb schon beim Laden
+    nachruesten (das Rocket.Chat-Plugin ist dann bereits geladen); sonst beim ersten Fortschritt."""
+    import sys
+    for name, mod in list(sys.modules.items()):
+        if "rocketchat" in name and mod is not None:
+            _klasse_nachruesten(getattr(mod, "RocketchatAdapter", None))
 
 
 def _abschalten() -> None:
@@ -224,5 +236,6 @@ def _patchen() -> bool:
 
 
 def register(ctx) -> None:
+    _rc_adapter_suchen()
     if _patchen():
         logger.info("statuszeile: aktiv")
