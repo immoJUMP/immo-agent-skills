@@ -250,6 +250,8 @@ def compose(*args, check=True, timeout=None) -> subprocess.CompletedProcess:
         profile += ["--profile", "nahaus"]
     if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
         profile += ["--profile", "google"]
+    if geheim().get("NAHAUS_WEB_PASSWORT"):
+        profile += ["--profile", "browser"]
     if telegram_genutzt():
         profile += ["--profile", "telegram"]
     if (BASIS / "mietjump-quelle" / "Dockerfile").exists():
@@ -543,6 +545,11 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         cfg.setdefault("mcp_servers", {})["nahaus"] = {
             "url": "http://nahaus:8091/mcp", "timeout": 180,
             "headers": {"Authorization": f"Bearer {nahaus_schluessel(slug)}", "X-Nahaus-Rechte": stand}}
+    if "nahaus-browser" in werkzeuge and geheim().get("NAHAUS_WEB_PASSWORT"):
+        # Nahaus-Weboberflaeche ueber die Browser-Wache: der Agent kennt nur seinen Schluessel, nie das Passwort.
+        cfg.setdefault("mcp_servers", {})["nahaus_browser"] = {
+            "url": "http://browser:8093/mcp", "timeout": 300,
+            "headers": {"Authorization": f"Bearer {browser_schluessel(slug)}"}}
     return cfg
 
 
@@ -774,6 +781,47 @@ def nahaus_konfigurieren(defs: dict) -> bool:
         "NAHAUS_SCHREIBEN": rechte("nahaus_schreiben"), "NAHAUS_DIREKT": rechte("nahaus_direkt"),
         "NAHAUS_ADMIN": geheim()["NAHAUS_ADMIN"], "NAHAUS_ZUSTAND": "/zustand", "NAHAUS_FREIGABEN": "/freigaben",
         "NAHAUS_CODE": code}, "nur fuer die Nahaus-Wache")
+    return True
+
+
+# Browser-Wache (Nahaus-Weboberflaeche): Anmeldung nur in der Wache, Agenten nur mit Werkzeug nahaus-browser.
+# Zielliste gilt doppelt: in der Weiche (Netz) und in der Wache (jede Anfrage). Erweitern nur bewusst (konfig.env).
+BROWSER_ZIELE = "app.nahaus.de,identitytoolkit.googleapis.com,securetoken.googleapis.com,firestore.googleapis.com"
+
+
+def browser_schluessel(slug: str) -> str:
+    key = f"BROWSER_SCHLUESSEL_{slug.upper().replace('-', '_')}"
+    if not geheim().get(key):
+        geheim_setzen(key, zufall(32))
+    return geheim()[key]
+
+
+def browser_konfigurieren(defs: dict) -> bool:
+    """Schreibt geheim/browser.env und geheim/browser-weiche.env. Gibt zurueck, ob die Browser-Wache eingerichtet ist."""
+    g = geheim()
+    if not g.get("NAHAUS_WEB_PASSWORT"):
+        return False
+    k = konfig()
+    mit = [s for s, d in defs.items() if "nahaus-browser" in (d.get("werkzeuge") or [])]
+    (DATEN / "browser-wache").mkdir(parents=True, exist_ok=True)
+    os.chmod(DATEN / "browser-wache", 0o700)
+    besitz_setzen(DATEN / "browser-wache", 65534)
+    for ordner in ("offen", "entscheidungen", "erledigt", "bilder"):
+        (DATEN / "leitstand" / "browser-freigaben" / ordner).mkdir(parents=True, exist_ok=True)
+    os.chmod(DATEN / "leitstand" / "browser-freigaben", 0o700)
+    besitz_setzen(DATEN / "leitstand", 65534)
+    ziele = ",".join(sorted({h.strip().lower() for h in k.get("BROWSER_ZIELE", BROWSER_ZIELE).split(",") if h.strip()}))
+    try:
+        code = hashlib.sha256((INST / "browser" / "browser-wache.py").read_bytes()).hexdigest()[:12]
+    except OSError:
+        code = "-"
+    schreibe_env(GEHEIM_DIR / "browser.env", {
+        "NAHAUS_WEB_BENUTZER": k.get("NAHAUS_WEB_BENUTZER") or g.get("NAHAUS_WEB_BENUTZER", ""),
+        "NAHAUS_WEB_PASSWORT": g["NAHAUS_WEB_PASSWORT"],
+        "BROWSER_ZUGAENGE": ",".join(f"{s}:{browser_schluessel(s)}" for s in mit),
+        "BROWSER_ZIELE": ziele, "BROWSER_ZUSTAND": "/zustand", "BROWSER_FREIGABEN": "/freigaben",
+        "BROWSER_CODE": code}, "nur fuer die Browser-Wache")
+    schreibe_env(GEHEIM_DIR / "browser-weiche.env", {"TELEGRAM_WEICHE_ZIELE": ziele}, "Zielliste der Browser-Weiche")
     return True
 
 
@@ -1199,7 +1247,7 @@ def freigabe_noetig(pfade: list) -> str:
     return "fach"
 
 
-BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "nahaus", "veroeffentlichen", "vorschlag", "fallbuch", "browser", "drive", "kalender"}
+BEKANNTE_WERKZEUGE = {"mietjump", "gmail", "nahaus", "veroeffentlichen", "vorschlag", "fallbuch", "browser", "drive", "kalender", "nahaus-browser"}
 PFAD_OK = re.compile(r"^[A-Za-z0-9ÄÖÜäöüß_][A-Za-z0-9ÄÖÜäöüß_. ()+,-]*$")
 
 
@@ -2141,6 +2189,7 @@ def alle_ausrollen(k: dict, defs: dict, erzwingen_rc: bool = False) -> list:
     postfach_konfigurieren(defs)
     nahaus_konfigurieren(defs)
     google_konfigurieren(defs)
+    browser_konfigurieren(defs)
     ohne_konto = [s for s in defs if s not in (rci.get("bots") or {})]
     if dateiablage_konfigurieren({s: d for s, d in defs.items() if s not in ohne_konto}):
         run(["docker", "exec", "agenten-dateien-1", "nginx", "-s", "reload"], check=False)
@@ -3162,6 +3211,8 @@ def pruefungen(mit_modell: bool) -> list:
         feste.append("agenten-nahaus-1")
     if geheim().get("GOOGLE_WACHE_REFRESH_TOKEN"):
         feste.append("agenten-google-1")
+    if geheim().get("NAHAUS_WEB_PASSWORT"):
+        feste += ["agenten-browser-1", "agenten-browser-weiche-1"]
     for c in feste + [f"agent-{s}" for s in defs]:
         s, t = st.get(c, ("fehlt", ""))
         if s == "running":
@@ -3260,6 +3311,18 @@ def pruefungen(mit_modell: bool) -> list:
                             f"{g_['freigabe_aelteste_std']} Std. (Leitstand, Reiter Nahaus)"))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Nahaus-Wache", str(e)[:120]))
+    if geheim().get("NAHAUS_WEB_PASSWORT"):
+        try:
+            s_, g_ = http_json("GET", f"http://{container_ip('agenten-browser-1')}:8093/gesund?pruefen=1", timeout=150)
+            if s_ != 200:
+                erg.append((ROT, "Browser-Wache", f"HTTP {s_}"))
+            elif g_.get("pruefung"):
+                erg.append((ROT, "Browser-Wache", str(g_["pruefung"])[:160]))
+            else:
+                erg.append((GRUEN, "Browser-Wache", "in Nahaus angemeldet"
+                            + (f", {g_['freigaben_offen']} Auftrag/Auftraege offen" if g_.get("freigaben_offen") else "")))
+        except Exception as e:  # noqa: BLE001
+            erg.append((ROT, "Browser-Wache", str(e)[:120]))
     # WebDAV schreiben und lesen
     try:
         ip = container_ip("agenten-dateien-1")
@@ -3388,6 +3451,9 @@ def stoerung_in_worten(name: str, defs: dict) -> str:
             "agenten-google-1": "die Agenten kommen nicht an Drive und Kalender",
             "Nahaus-Wache": "die Agenten kommen nicht an Nahaus",
             "agenten-nahaus-1": "die Agenten kommen nicht an Nahaus",
+            "Browser-Wache": "die Agenten kommen nicht an die Nahaus-Weboberfläche",
+            "agenten-browser-1": "die Agenten kommen nicht an die Nahaus-Weboberfläche",
+            "agenten-browser-weiche-1": "die Agenten kommen nicht an die Nahaus-Weboberfläche",
             "Festplatte": "die Festplatte des Servers ist fast voll",
             "Arbeitsspeicher": "der Server hat kaum noch Arbeitsspeicher",
             "Sicherung": "die nächtliche Sicherung läuft seit über drei Tagen nicht"}.get(name, name)

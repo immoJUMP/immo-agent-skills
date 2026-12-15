@@ -182,6 +182,55 @@ services:
         limits: { memory: 256m }
     networks: [agenten, ausgang]
 
+  browser:
+    # Browser-Wache: Chromium mit der Nahaus-Anmeldung, MCP-Server fuer die Agenten (http://browser:8093/mcp).
+    # Lesen frei, Schreiben nur nach Freigabe im Leitstand, Loeschen nie. Kein Internet: haengt nur im Agenten-Netz und
+    # im internen Browser-Netz, nach draussen nur ueber die Browser-Weiche mit fester Zielliste.
+    build: ./installer/browser
+    image: agenten-browser:1.57.0
+    profiles: [browser]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/browser-wache.py"]
+    user: "65534:65534"
+    read_only: true
+    shm_size: 1gb
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    environment:
+      HOME: /tmp
+      BROWSER_PROXY: http://browser-weiche:8080
+    env_file:
+      - path: ./geheim/browser.env
+        required: false
+    volumes:
+      - ./installer/browser:/app:ro
+      - ./daten/browser-wache:/zustand
+      - ./daten/leitstand/browser-freigaben:/freigaben
+    deploy:
+      resources:
+        limits: { memory: 1536m }
+    networks: [agenten, browsernetz]
+
+  browser-weiche:
+    # Einziger Weg des Browsers nach draussen: CONNECT-Proxy nur zu den Hosts in geheim/browser-weiche.env.
+    # Die Agenten erreichen sie nicht (eigenes Netz), sonst waere sie ein Ausgang fuer sie.
+    image: python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+    profiles: [browser]
+    restart: unless-stopped
+    <<: *log
+    command: ["python3", "-u", "/app/telegram-weiche.py"]
+    user: "65534:65534"
+    read_only: true
+    env_file:
+      - path: ./geheim/browser-weiche.env
+        required: false
+    volumes:
+      - ./installer/telegram:/app:ro
+    deploy:
+      resources:
+        limits: { memory: 64m }
+    networks: [browsernetz, ausgang]
+
   telegram:
     # Telegram-Weiche: einziger Weg der Agenten zu Telegram. CONNECT-Proxy nur zu api.telegram.org:443,
     # TLS bleibt Ende zu Ende (Weiche sieht keine Tokens, keine Nachrichten). Image fest wie bei Nahaus.
@@ -238,6 +287,7 @@ networks:
   web: {}
   chatdb: { internal: true }
   agenten: { internal: true }
+  browsernetz: { internal: true }
   ausgang: {}
 
 volumes:

@@ -16,6 +16,8 @@ Sicherheit:
   oder mit "?" endet), bleibt die Karte offen, bis er danach entscheidet. Im Zweifel bleibt eine Karte offen.
 - Kalender-Freigaben: die Google-Wache legt Terminvorschlaege der Agenten in daten/leitstand/kalender-freigaben/offen/
   ab (gleiches Format und gleicher Ablauf wie Nahaus-Freigaben). Den Termin legt nur die Wache an, genau einmal.
+- Browser-Auftraege: die Browser-Wache legt Schritte in der Nahaus-Weboberflaeche in daten/leitstand/browser-freigaben/
+  offen/ ab (gleicher Ablauf). Nach der Ausfuehrung liegen Verlauf und Screenshots an der Karte (/api/browser-bild).
 - Mail-Entwuerfe: Die Postfach-Wache legt jeden Entwurf als Karte in daten/leitstand/entwuerfe/ ab. Der Inhaber
   kann ihn hier senden oder verwerfen; die Entscheidung (mit Pruefsumme) landet in entwuerfe/entscheidungen/,
   die Postfach-Wache sendet nur, wenn der Entwurf in Gmail noch genau der Karte entspricht.
@@ -42,6 +44,8 @@ TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
 CACHE_SEK = 20
 FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
 KALENDER_ID = re.compile(r"^K-[0-9a-f]{10}$")
+BROWSER_ID = re.compile(r"^B-[0-9a-f]{10}$")
+ID_JE_ART = {"nahaus-freigaben": FREIGABE_ID, "kalender-freigaben": KALENDER_ID, "browser-freigaben": BROWSER_ID}
 ENTWURF_ID = re.compile(r"^[A-Za-z0-9_-]{1,200}$")
 ENTWURF_ANZEIGE = 8000  # Zeichen, die der Leitstand zeigt. Laengere Entwuerfe nur in Gmail senden.
 
@@ -271,7 +275,7 @@ def lage_bauen() -> dict:
     except (OSError, ValueError, AttributeError):
         wiedervorlagen = []
     return {"stand": datetime.now(timezone.utc).isoformat(), "domain": kfg.get("domain", ""), "firma": kfg.get("firma", ""),
-            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "kalender": nahaus_lesen(bots, "kalender-freigaben", KALENDER_ID, "📅"), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
+            "offen": offen, "erledigt": erledigt, "entwuerfe": entwuerfe_lesen(bots), "nahaus": nahaus_lesen(bots), "kalender": nahaus_lesen(bots, "kalender-freigaben", KALENDER_ID, "📅"), "browser": nahaus_lesen(bots, "browser-freigaben", BROWSER_ID, "🌐"), "wiedervorlagen": wiedervorlagen[:50], "team": team, "status": status, "fehler": fehler,
             "doppelt_zusammengefasst": sum(len(k["fruehere"]) for k in zusammen), "rc_bereit": rc_kopf() is not None}
 
 
@@ -367,12 +371,17 @@ def nahaus_lesen(bots: dict, art: str = "nahaus-freigaben", id_re=FREIGABE_ID, e
             if not id_re.match(str(d.get("id", ""))):
                 continue
             b = bots.get(d.get("agent"), {})
-            argumente = json.dumps(d.get("argumente"), ensure_ascii=False, indent=1) if ordner == "offen" else ""
+            # Browser-Auftraege zeigen ihre Schritte auch danach: der Inhaber vergleicht sie mit den Screenshots.
+            argumente = (json.dumps(d.get("argumente"), ensure_ascii=False, indent=1)
+                         if ordner == "offen" or art == "browser-freigaben" else "")
             liste.append({"id": d["id"], "agent": d.get("agent", ""), "agent_name": b.get("name", d.get("agent", "")),
                           "emoji": b.get("emoji", emoji), "werkzeug": str(d.get("werkzeug", ""))[:120],
                           "argumente": argumente, "vollstaendig": len(argumente) <= 12000,
                           "pruefsumme": str(d.get("pruefsumme", ""))[:64], "stand": "wartet" if ordner == "offen" else str(d.get("stand", "")),
                           "ergebnis": str(d.get("ergebnis", ""))[:500], "von": str(d.get("von", ""))[:80],
+                          "verlauf": [{"was": str(v.get("was", ""))[:400], "stand": str(v.get("stand", ""))[:20]}
+                                      for v in (d.get("verlauf") or [])[:20] if isinstance(v, dict)],
+                          "bilder": min(int(d.get("bilder") or 0), 40),
                           "zeit": datetime.fromtimestamp(float(d.get("erledigt_zeit") or d.get("zeit") or 0), tz=timezone.utc).isoformat()})
     offen = sorted([x for x in liste if x["stand"] == "wartet"], key=lambda x: x["zeit"])
     erledigt = sorted([x for x in liste if x["stand"] != "wartet"], key=lambda x: x["zeit"], reverse=True)[:20]
@@ -417,9 +426,9 @@ def entwurf_entscheiden(benutzer: str, d: dict) -> tuple[int, dict]:
 
 
 def nahaus_entscheiden(benutzer: str, d: dict, art: str = "nahaus-freigaben") -> tuple[int, dict]:
-    kalender = art == "kalender-freigaben"
+    kalender, browser = art == "kalender-freigaben", art == "browser-freigaben"
     fid, summe, entscheidung = str(d.get("id") or ""), str(d.get("pruefsumme") or ""), d.get("entscheidung")
-    if not (KALENDER_ID if kalender else FREIGABE_ID).match(fid) or entscheidung not in ("ja", "nein") \
+    if not ID_JE_ART[art].match(fid) or entscheidung not in ("ja", "nein") \
             or not re.fullmatch(r"[0-9a-f]{64}", summe):
         return 400, {"fehler": "ungueltige Freigabe"}
     try:
@@ -439,11 +448,15 @@ def nahaus_entscheiden(benutzer: str, d: dict, art: str = "nahaus-freigaben") ->
                                "zeit": time.time()}), encoding="utf-8")
     os.replace(tmp, ziel / f"{fid}.json")
     protokoll({"zeit": datetime.now(timezone.utc).isoformat(), "von": benutzer,
-               ("kalender_freigabe" if kalender else "nahaus_freigabe"): fid,
+               ("kalender_freigabe" if kalender else "browser_freigabe" if browser else "nahaus_freigabe"): fid,
                "agent": offen.get("agent"), "werkzeug": offen.get("werkzeug"), "entscheidung": entscheidung})
     b = konfig().get("bots", {}).get(offen.get("agent"), {})
     if b.get("rid") and rc_kopf():  # Agent aufwecken; die Entscheidung selbst gilt auch ohne diese Nachricht
-        if kalender:
+        if browser:
+            text = (f"@{offen['agent']} Browser-Auftrag {fid} (\"{str((offen.get('argumente') or {}).get('titel', ''))[:80]}\"): "
+                    + ("freigegeben, die Browser-Wache fuehrt ihn jetzt in Nahaus aus." if entscheidung == "ja"
+                       else "abgelehnt, nichts geaendert.") + " Ergebnis mit nahaus_browser_freigabe_status pruefen.")
+        elif kalender:
             text = (f"@{offen['agent']} Terminvorschlag {fid} (\"{str((offen.get('argumente') or {}).get('titel', ''))[:80]}\"): "
                     + ("freigegeben, die Google-Wache traegt ihn jetzt ein." if entscheidung == "ja"
                        else "abgelehnt, nichts eingetragen.") + " Stand mit kalender freigaben pruefen.")
@@ -501,6 +514,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.senden(200, d)
         if pfad == "/api/gesund":
             return self.senden(200, {"ok": True})
+        if pfad == "/api/browser-bild":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            bid, n = (q.get("id") or [""])[0], (q.get("n") or [""])[0]
+            if not BROWSER_ID.match(bid) or not n.isdigit() or not 1 <= int(n) <= 40:
+                return self.senden(400, {"fehler": "ungueltig"})
+            try:
+                return self.senden(200, (DATEN / "browser-freigaben" / "bilder" / f"{bid}-{int(n)}.png").read_bytes(), "image/png")
+            except OSError:
+                return self.senden(404, {"fehler": "kein Bild"})
         if pfad in MARKE:
             name, art = MARKE[pfad]
             try:
@@ -517,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pfad = urllib.parse.urlsplit(self.path).path
-        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender", "/api/wichtig"):
+        if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender", "/api/browser", "/api/wichtig"):
             return self.senden(404, {"fehler": "unbekannt"})
         if self.headers.get("X-Leitstand") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.senden(400, {"fehler": "ungueltige Anfrage"})
@@ -536,9 +558,10 @@ class Handler(BaseHTTPRequestHandler):
             code, antwort = entwurf_entscheiden(self.benutzer(), d if isinstance(d, dict) else {})
             lage(frisch=True)
             return self.senden(code, antwort)
-        if pfad in ("/api/nahaus", "/api/kalender"):
+        if pfad in ("/api/nahaus", "/api/kalender", "/api/browser"):
             code, antwort = nahaus_entscheiden(self.benutzer(), d if isinstance(d, dict) else {},
-                                               "kalender-freigaben" if pfad == "/api/kalender" else "nahaus-freigaben")
+                                               {"/api/kalender": "kalender-freigaben", "/api/browser": "browser-freigaben"}
+                                               .get(pfad, "nahaus-freigaben"))
             lage(frisch=True)
             return self.senden(code, antwort)
         text = str(d.get("text") or "").strip()

@@ -233,9 +233,9 @@ function entwurfBauen(e) {
 // Nahaus-Freigabe: ein schreibender Aufruf eines Agenten, den die Nahaus-Wache erst nach Zustimmung ausfuehrt.
 async function nahausEntscheiden(f, entscheidung, knoepfe) {
   knoepfe.forEach(b => (b.disabled = true));
-  const kal = f.id.startsWith("K-");
+  const kal = f.id.startsWith("K-"), web = f.id.startsWith("B-");
   try {
-    const r = await fetch(kal ? "/api/kalender" : "/api/nahaus", {
+    const r = await fetch(kal ? "/api/kalender" : web ? "/api/browser" : "/api/nahaus", {
       method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
       body: JSON.stringify({ id: f.id, pruefsumme: f.pruefsumme, entscheidung }),
@@ -243,6 +243,7 @@ async function nahausEntscheiden(f, entscheidung, knoepfe) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
     melden(entscheidung === "ja" ? (kal ? `Freigegeben. Die Google-Wache trägt ${f.id} in den Kalender ein.`
+      : web ? `Freigegeben. Die Browser-Wache klickt ${f.id} jetzt in Nahaus durch.`
       : `Freigegeben. Die Nahaus-Wache führt ${f.id} aus.`) : `${f.id} abgelehnt.`);
     setTimeout(() => laden(true), 4000);
   } catch (e) {
@@ -255,18 +256,20 @@ function nahausBauen(f) {
   const el = document.createElement("article"); el.className = "karte entwurf" + (f.stand === "wartet" ? "" : " beantwortet");
   const kopf = document.createElement("div"); kopf.className = "karte-kopf";
   const marke = document.createElement("span"); marke.className = "marke";
-  const kal = f.id.startsWith("K-");
-  marke.textContent = { wartet: kal ? "TERMIN-FREIGABE" : "NAHAUS-FREIGABE", "in-arbeit": "IN ARBEIT", ausgefuehrt: "AUSGEFÜHRT", abgelehnt: "ABGELEHNT", verfallen: "VERFALLEN", fehler: "FEHLER" }[f.stand] || f.stand.toUpperCase();
+  const kal = f.id.startsWith("K-"), web = f.id.startsWith("B-");
+  marke.textContent = { wartet: kal ? "TERMIN-FREIGABE" : web ? "NAHAUS IM BROWSER" : "NAHAUS-FREIGABE", "in-arbeit": "IN ARBEIT", ausgefuehrt: "AUSGEFÜHRT", abgelehnt: "ABGELEHNT", verfallen: "VERFALLEN", fehler: "FEHLER" }[f.stand] || f.stand.toUpperCase();
   const ag = document.createElement("span"); ag.className = "agent"; ag.textContent = `${f.emoji} ${f.agent_name}`;
   const al = document.createElement("span"); al.className = "alter"; al.textContent = alter(f.zeit);
   kopf.append(marke, ag, al);
   const a = argumente(f);
   const t = document.createElement("h3"); t.className = "titel"; t.textContent = freigabeTitel(f);
   const v = document.createElement("p"); v.className = "vorgang";
-  v.textContent = kal ? "Neuer Termin im Verwaltungskalender" : `${werkzeugName(f.werkzeug)} in Nahaus`;
+  v.textContent = kal ? "Neuer Termin im Verwaltungskalender" : web ? "Schritte in der Nahaus-Weboberfläche"
+    : `${werkzeugName(f.werkzeug)} in Nahaus`;
   el.title = `${f.id} · Prüfsumme ${f.pruefsumme.slice(0, 12)}`;
   el.append(kopf, t, v);
-  if (a) el.append(kal ? terminAngaben(a) : nahausAngaben(a));
+  if (a && web) el.append(browserAngaben(a, f));
+  else if (a) el.append(kal ? terminAngaben(a) : nahausAngaben(a));
   else if (f.argumente) { const pre = document.createElement("pre"); pre.className = "entwurftext"; pre.textContent = f.argumente; el.append(pre); }
   if (f.ergebnis) { const e = document.createElement("p"); e.className = "lage"; e.textContent = f.ergebnis; el.append(e); }
   const fuss = document.createElement("div"); fuss.className = "fuss";
@@ -282,6 +285,42 @@ function nahausBauen(f) {
   }
   if (fuss.childNodes.length) el.append(fuss);
   return el;
+}
+
+// Browser-Auftrag: Warum, die Schritte in Worten, nach der Ausfuehrung Verlauf und Screenshots.
+const ROLLE = { button: "Knopf", link: "Link", tab: "Reiter", menuitem: "Menüpunkt", option: "Eintrag", checkbox: "Haken",
+  radio: "Auswahl", combobox: "Auswahlfeld", switch: "Schalter", treeitem: "Eintrag" };
+function schrittText(s) {
+  if (s.aktion === "klicken") return `Klick auf ${ROLLE[s.rolle] || "Element"} „${s.ziel}“`;
+  if (s.aktion === "ausfuellen") return `„${s.ziel}“ ausfüllen: „${s.wert}“`;
+  if (s.aktion === "auswaehlen") return `In „${s.ziel}“ wählen: „${s.wert}“`;
+  if (s.aktion === "haken") return `Haken bei „${s.ziel}“`;
+  return `Warten auf „${s.ziel}“`;
+}
+function browserAngaben(a, f) {
+  const box = document.createElement("div"); box.className = "angaben";
+  if (a.warum) { const p = document.createElement("p"); p.className = "lage"; p.textContent = a.warum; box.append(p); }
+  const ol = document.createElement("ol"); ol.className = "schritte";
+  const stand = (f.verlauf || []).map(v => v.stand);
+  (a.schritte || []).forEach((s, i) => {
+    const li = document.createElement("li");
+    li.textContent = (stand[i] === "ok" ? "✅ " : stand[i] === "abgebrochen" ? "⛔ " : "") + schrittText(s);
+    ol.append(li);
+  });
+  box.append(ol);
+  const z = document.createElement("div"); z.className = "angabe paar";
+  z.innerHTML = "<small>Beginnt auf</small><span></span>"; z.lastChild.textContent = a.start_pfad || "";
+  box.append(z);
+  if (a.erwartet) {
+    const e = document.createElement("div"); e.className = "angabe paar";
+    e.innerHTML = "<small>Danach zu sehen</small><span></span>"; e.lastChild.textContent = a.erwartet; box.append(e);
+  }
+  for (let n = 1; n <= (f.bilder || 0); n++) {
+    const l = document.createElement("a"); l.href = `/api/browser-bild?id=${encodeURIComponent(f.id)}&n=${n}`; l.target = "_blank";
+    const img = document.createElement("img"); img.className = "bildschirm"; img.loading = "lazy"; img.src = l.href;
+    img.alt = `Screenshot ${n}`; l.append(img); box.append(l);
+  }
+  return box;
 }
 
 // Freigaben lesbar machen: Argumente als Angaben statt JSON. Unbekanntes bleibt als Text sichtbar.
@@ -390,7 +429,7 @@ function zahl(sel, n) { const e = $(sel); e.textContent = n || ""; }
 // Freigaben (Mail-Entwurf, Nahaus, Termin) in einer Liste. Sie wirken nach aussen, deshalb gelten sie als wichtig.
 function alleFreigaben() {
   const e = (lage.entwuerfe || []).map(x => ({ ...x, _art: "entwurf" }));
-  const n = [...(lage.nahaus || []), ...(lage.kalender || [])].map(x => ({ ...x, _art: "freigabe" }));
+  const n = [...(lage.nahaus || []), ...(lage.kalender || []), ...(lage.browser || [])].map(x => ({ ...x, _art: "freigabe" }));
   return [...e, ...n].sort((a, b) => (b.zeit || "").localeCompare(a.zeit || ""));
 }
 const wartendeFreigabe = f => f._art === "entwurf" ? (f.stand === "wartet" && !f.entschieden) : f.stand === "wartet";
@@ -450,7 +489,7 @@ function eintragBauen(k) {
 
 function zeichnen() {
   if (!lage) return;
-  const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [], kalender = lage.kalender || [];
+  const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [], kalender = [...(lage.kalender || []), ...(lage.browser || [])];
   const freigaben = alleFreigaben();
   const liste = filter === "offen" ? lage.offen : filter === "erledigt" ? lage.erledigt
     : filter === "freigaben" ? freigaben : [...lage.offen, ...freigaben.filter(wartendeFreigabe)];
