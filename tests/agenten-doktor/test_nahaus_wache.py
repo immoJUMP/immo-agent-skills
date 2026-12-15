@@ -134,7 +134,12 @@ class FalschesNahaus(BaseHTTPRequestHandler):
                 {"tools": WERKZEUGE_SEITE_1, "nextCursor": "seite-2"}
         elif methode == "tools/call":
             p = nachricht["params"]
-            result = {"content": [{"type": "text", "text": f"Ergebnis {p['name']} {json.dumps(p.get('arguments'))}"}]}
+            anzahl = ((p.get("arguments") or {}).get("query") or {}).get("anzahl")
+            if anzahl:
+                result = {"content": [{"type": "text", "text": json.dumps(nahaus_liste(int(anzahl), p.get("arguments")),
+                                                                          indent=2)}]}
+            else:
+                result = {"content": [{"type": "text", "text": f"Ergebnis {p['name']} {json.dumps(p.get('arguments'))}"}]}
         else:
             antwort = {"jsonrpc": "2.0", "id": nachricht["id"], "error": {"code": -32601, "message": "unbekannt"}}
             return self._senden(200, json.dumps(antwort).encode())
@@ -144,6 +149,24 @@ class FalschesNahaus(BaseHTTPRequestHandler):
                                                                  "params": {"progress": 1}})
                + "\n\nevent: message\ndata: " + json.dumps(antwort) + "\n\n").encode()
         return self._senden(200, roh, "text/event-stream")
+
+
+def nahaus_liste(anzahl, argumente):
+    """Aufgabenliste im Aufbau von Nahaus: data.data, Zeitstempel als _seconds, Haus samt Vermieter und Konten."""
+    eintrag = {
+        "id": "a1", "customerID": "k1", "title": "Heizung pruefen", "taskNumber": 101, "notes": "Langer Text. " * 100,
+        "dueDate": {"_seconds": 1797490800, "_nanoseconds": 0},          # 17.12.2026 07:00 UTC
+        "createdAt": {"_seconds": 1783846800, "_nanoseconds": 5},        # 12.07.2026 09:00 UTC, Sommerzeit
+        "membersIds": ["u1", "u2"],
+        "property": {"id": "p1", "h_id_text": "H11", "address": "Musterweg 1",
+                     "landlord": {"displayName": "Muster GmbH", "ibanList": ["DE00MUSTER"]}},
+        "landlords": [{"id": "l1", "displayName": "Muster GmbH", "ibanList": ["DE00MUSTER"],
+                       "bankAccounts": [{"iban": "DE00MUSTER"}], "notes": "intern"}],
+        "tenants": [{"id": "t1", "isCurrent": True, "contactData": {"firstName": "Erika", "lastName": "Muster",
+                                                                     "phone": "0000", "emails": ["e@example.invalid"]}}],
+    }
+    return {"ok": True, "status": 200, "argumente": argumente,
+            "data": {"pagination": {"totalRecords": anzahl}, "data": [dict(eintrag, id=f"a{i}") for i in range(anzahl)]}}
 
 
 class NahausWacheTest(unittest.TestCase):
@@ -265,6 +288,46 @@ class NahausWacheTest(unittest.TestCase):
         rufe = [a for a in FalschesNahaus.aufrufe if a[0] == "mcp" and a[1] == "tools/call"]
         self.assertEqual(len(rufe), 1)
         self.assertTrue(rufe[0][2].startswith("sitzung-"), "Aufruf in einer Nahaus-Sitzung")
+
+    def liste(self, **query):
+        s, a = self.rpc("tools/call", {"name": "units_list", "arguments": {"query": query}})
+        self.assertEqual(s, 200, a)
+        return json.loads(a["result"]["content"][0]["text"])
+
+    def test_kleine_antwort_kompakt_mit_berliner_zeit(self):
+        d = self.liste(anzahl=1)
+        e = d["data"]["data"][0]
+        self.assertNotIn("hinweis", d)
+        self.assertEqual(e["dueDate"], "2026-12-17T08:00+01:00")
+        self.assertEqual(e["createdAt"], "2026-07-12T11:00+02:00")
+        self.assertEqual(len(e["notes"]), len("Langer Text. " * 100), "kleine Antworten bleiben vollstaendig")
+
+    def test_grosse_liste_wird_verdichtet(self):
+        s, a = self.rpc("tools/call", {"name": "units_list", "arguments": {"query": {"anzahl": 30}}})
+        text = a["result"]["content"][0]["text"]
+        d = json.loads(text)
+        self.assertIn("query.voll=true", d["hinweis"])
+        e = d["data"]["data"][0]
+        self.assertTrue(e["notes"].endswith("[...]") and len(e["notes"]) < 220)
+        self.assertNotIn("customerID", e)
+        self.assertEqual(e["property"], {"id": "p1", "h_id_text": "H11", "address": "Musterweg 1",
+                                         "landlord": {"displayName": "Muster GmbH"}})
+        self.assertEqual(e["landlords"], [{"id": "l1", "displayName": "Muster GmbH"}])
+        self.assertEqual(e["tenants"][0]["contactData"], {"firstName": "Erika", "lastName": "Muster"})
+        self.assertEqual(e["membersIds"], ["u1", "u2"], "Listen aus einfachen Werten bleiben")
+        self.assertNotIn("DE00MUSTER", text)
+        self.assertEqual(d["data"]["pagination"], {"totalRecords": 30})
+        self.assertEqual(len(d["data"]["data"]), 30, "kein Eintrag faellt weg")
+
+    def test_voll_liefert_alles_und_geht_nicht_an_nahaus(self):
+        d = self.liste(anzahl=30, voll=True)
+        self.assertNotIn("hinweis", d)
+        self.assertIn("DE00MUSTER", json.dumps(d))
+        self.assertEqual(d["argumente"], {"query": {"anzahl": 30}}, "voll bleibt in der Wache")
+
+    def test_text_antwort_bleibt_unveraendert(self):
+        s, a = self.rpc("tools/call", {"name": "units_list", "arguments": {"query": {"voll": "ja"}}})
+        self.assertEqual(a["result"]["content"][0]["text"], 'Ergebnis units_list {"query": {}}')
 
     def test_schreibende_und_fremde_werkzeuge_gesperrt(self):
         for name in ("units_create", "properties_update", "readings_add_unit", "properties_import",

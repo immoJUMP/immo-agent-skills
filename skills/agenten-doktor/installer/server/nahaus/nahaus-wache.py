@@ -89,6 +89,15 @@ HINWEIS_SCHREIBEN = ("Nahaus ueber die Nahaus-Wache: lesen frei, schreiben nur m
 VORSPANN_FREIGABE = ("FREIGABE: schreibt in Nahaus erst, wenn der Inhaber im Leitstand zustimmt. Du bekommst sofort eine "
                      "Freigabenummer, das Ergebnis mit nahaus_freigabe_status. ")
 VORSPANN_DIREKT = "SCHREIBT SOFORT IN NAHAUS. Vorher den aktuellen Stand lesen. "
+VERDICHTEN_AB = 20000          # Zeichen; kleinere Antworten nur kompakt und mit lesbaren Zeiten
+TEXT_MAX = 200                  # Zeichen je Textfeld in verdichteten Listen
+AUSLASSEN = {"customerID", "uid", "taskNumberAssignedAt", "tagsListID", "labelsListID", "order", "position",
+             "lastActorUid", "isNewBy", "coverImageUrl", "activityID", "createdByApi"}   # in Listen ohne Nutzen
+BEHALTEN = {"id", "h_id", "h_id_text", "w_id", "w_id_text", "address", "label", "title", "taskNumber", "status",
+            "propertyID", "unitID", "periodID", "isCurrent", "isMain", "type", "companyName", "displayName"}
+HINWEIS_VERDICHTET = ("Liste verdichtet von der Nahaus-Wache: Texte ueber 200 Zeichen gekuerzt, interne Felder weg, verschachtelte Objekte nur "
+                      "mit Kennung und Namen. Volle Fassung: dieselbe Abfrage mit query.voll=true oder einen Eintrag "
+                      "einzeln abrufen.")
 
 
 # ---------- Regeln ----------
@@ -741,11 +750,136 @@ class Wache(BaseHTTPRequestHandler):
                 f"Leitstand. Sag im Chat kurz, dass die Freigabe {fid} wartet und was sie tut. Den Stand fragst du "
                 f"mit {STATUS_WERKZEUG} ab." if neu else
                 f"Dieser Aufruf liegt schon als {fid} zur Freigabe vor. Nicht noch einmal vorlegen.")))
+        voll = False
+        if art == "lesen":
+            argumente, voll = voll_abtrennen(argumente)
         antwort = NAHAUS.aufruf("tools/call", {"name": name, "arguments": argumente})
         status = 200 if "result" in antwort else 502
         protokoll(agent, "werkzeug" if art == "lesen" else "schreiben", status, name)
         antwort = {k: v for k, v in antwort.items() if k in ("result", "error")}
+        if art == "lesen":
+            antwort = verdichten(antwort, voll)
         return self._senden(200, {"jsonrpc": "2.0", "id": nid, **antwort})
+
+
+
+# ---------- Verdichten (nur lesende Antworten) ----------
+# Nahaus schickt Listen eingerueckt und mit jedem verschachtelten Objekt voll (Haus samt Vermieter, Konten,
+# Mieter samt Kontaktdaten): 100 Aufgaben sind rund 290.000 Zeichen. Hermes lagert alles ueber 50.000 Zeichen
+# in eine Datei aus, der Agent braucht dann mehrere Runden, um sie zu lesen (gemessen 15.12.2026: 7 bis 11
+# Runden je Frage). Verdichtet: kompaktes JSON, Zeitstempel als Berliner Zeit und, ab VERDICHTEN_AB, kurze
+# Texte und schlanke Unterobjekte. Bei jedem Fehler geht die Originalantwort durch.
+
+def _berlin(sekunden: int) -> str:
+    """Zeitstempel als Berliner Ortszeit (Sommerzeit nach EU-Regel, ohne tzdata im Container)."""
+    import datetime as _dt
+    utc = _dt.datetime.fromtimestamp(sekunden, _dt.timezone.utc)
+
+    def letzter_sonntag(jahr, monat):
+        tag = _dt.datetime(jahr, monat, 31, 1, tzinfo=_dt.timezone.utc)
+        return tag - _dt.timedelta(days=(tag.weekday() + 1) % 7)
+    sommer = letzter_sonntag(utc.year, 3) <= utc < letzter_sonntag(utc.year, 10)
+    versatz = 2 if sommer else 1
+    ort = utc + _dt.timedelta(hours=versatz)
+    return ort.strftime("%Y-%m-%dT%H:%M") + f"+0{versatz}:00"
+
+
+def _zeitstempel(o):
+    return (isinstance(o, dict) and set(o) == {"_seconds", "_nanoseconds"}
+            and isinstance(o["_seconds"], (int, float)))
+
+
+def _lesbar(o):
+    if _zeitstempel(o):
+        return _berlin(int(o["_seconds"]))
+    if isinstance(o, dict):
+        return {k: _lesbar(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_lesbar(v) for v in o]
+    return o
+
+
+def _schlank(o, tiefe=0):
+    """Unterobjekt auf Kennung und Namen reduzieren."""
+    if isinstance(o, list):
+        return [_schlank(v, tiefe) for v in o]
+    if not isinstance(o, dict):
+        return o
+    aus = {}
+    for k, v in o.items():
+        if isinstance(v, dict) and tiefe < 1:
+            v = _schlank(v, tiefe + 1)
+            if v:
+                aus[k] = v
+        elif not isinstance(v, (dict, list)) and (k in BEHALTEN or k.lower().endswith("name")):
+            aus[k] = v
+    return aus
+
+
+def _kurz(text: str) -> str:
+    return text if len(text) <= TEXT_MAX else text[:TEXT_MAX].rstrip() + " [...]"
+
+
+def _eintrag_schlank(e: dict) -> dict:
+    aus = {}
+    for k, v in e.items():
+        if k in AUSLASSEN:
+            continue
+        if isinstance(v, str):
+            aus[k] = _kurz(v)
+        elif isinstance(v, (dict, list)) and v and not isinstance(v, str):
+            nur_werte = isinstance(v, list) and all(not isinstance(x, (dict, list)) for x in v)
+            aus[k] = v if nur_werte else _schlank(v)
+        else:
+            aus[k] = v
+    return aus
+
+
+def _listen_schlank(o, tiefe=0) -> bool:
+    """Verdichtet Eintraege in Listen unter dem Schluessel data (Nahaus: data oder data.data)."""
+    if not isinstance(o, dict) or tiefe > 2:
+        return False
+    liste = o.get("data")
+    if isinstance(liste, list) and liste and all(isinstance(e, dict) for e in liste):
+        o["data"] = [_eintrag_schlank(e) for e in liste]
+        return True
+    return _listen_schlank(liste, tiefe + 1)
+
+
+def verdichten(antwort: dict, voll: bool = False) -> dict:
+    try:
+        inhalt = (antwort.get("result") or {}).get("content")
+        if not isinstance(inhalt, list):
+            return antwort
+        neu = []
+        for teil in inhalt:
+            text = teil.get("text") if isinstance(teil, dict) and teil.get("type") == "text" else None
+            daten = None
+            if isinstance(text, str) and text.lstrip()[:1] in ("{", "["):
+                try:
+                    daten = json.loads(text)
+                except ValueError:
+                    daten = None
+            if daten is None:
+                neu.append(teil)
+                continue
+            daten = _lesbar(daten)
+            if not voll and len(text) > VERDICHTEN_AB and _listen_schlank(daten):
+                daten = {"hinweis": HINWEIS_VERDICHTET, **daten} if isinstance(daten, dict) else daten
+            neu.append({**teil, "text": json.dumps(daten, ensure_ascii=False, separators=(",", ":"))})
+        return {**antwort, "result": {**antwort["result"], "content": neu}}
+    except Exception:  # noqa: BLE001  lieber unverdichtet als gar nicht
+        return antwort
+
+
+def voll_abtrennen(argumente: dict) -> tuple[dict, bool]:
+    """query.voll ist ein Schalter der Wache, Nahaus bekommt ihn nicht."""
+    query = argumente.get("query")
+    if not isinstance(query, dict) or "voll" not in query:
+        return argumente, False
+    voll = str(query["voll"]).lower() in ("true", "1", "ja", "yes")
+    rest = {k: v for k, v in query.items() if k != "voll"}
+    return {**argumente, "query": rest}, voll
 
 
 class Server(ThreadingHTTPServer):

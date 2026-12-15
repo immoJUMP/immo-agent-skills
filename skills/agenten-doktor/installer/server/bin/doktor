@@ -486,6 +486,8 @@ GESPERRTE_WERKZEUGE = [
 ]
 
 
+NAHAUS_ANTWORT_MAX = 100_000   # Zeichen, ab hier lagert Hermes eine Nahaus-Antwort aus
+
 def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
     werkzeuge = set(d.get("werkzeuge") or [])
     gesperrt = list(GESPERRTE_WERKZEUGE)
@@ -549,6 +551,9 @@ def hermes_config(slug: str, d: dict, k: dict, rc: dict) -> dict:
         cfg.setdefault("mcp_servers", {})["nahaus"] = {
             "url": "http://nahaus:8091/mcp", "timeout": 180,
             "headers": {"Authorization": f"Bearer {nahaus_schluessel(slug)}", "X-Nahaus-Rechte": stand}}
+        # Hermes lagert MCP-Antworten ueber 50.000 Zeichen in eine Datei aus; der Agent liest sie dann in mehreren
+        # Runden. Die Wache verdichtet Listen (100 Aufgaben rund 80.000 Zeichen), die sollen im Gespraech bleiben.
+        cfg["tool_budget"] = {"mcp_result_size_chars": NAHAUS_ANTWORT_MAX}
     if "nahaus-browser" in werkzeuge and geheim().get("NAHAUS_WEB_PASSWORT"):
         # Nahaus-Weboberflaeche ueber die Browser-Wache: der Agent kennt nur seinen Schluessel, nie das Passwort.
         cfg.setdefault("mcp_servers", {})["nahaus_browser"] = {
