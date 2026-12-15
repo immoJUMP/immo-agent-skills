@@ -705,15 +705,19 @@ def postfach_konfigurieren(defs: dict) -> bool:
     mit_gmail = {s: d for s, d in defs.items() if "gmail" in (d.get("werkzeuge") or [])}
     zugaenge = [f"{s}:{postfach_schluessel(s)}" for s in mit_gmail]
     zugaenge.append(f"ausloeser:{postfach_schluessel('ausloeser')}")  # Doktor-Ausloeser, darf nur lesen
-    # Jeder Agent setzt nur Labels unter seinem eigenen Namen (Vera/…), nie die eines anderen.
-    praefixe = ",".join(f"{s}:{d.get('name', s)}/" for s, d in mit_gmail.items())
+    # Jeder Agent setzt nur Labels unter seinem eigenen Praefix, nie die eines anderen. Standard ist der Name
+    # ("Name/"); agent.yaml postfach_praefix behaelt nach einer Umbenennung die alten Labels ("Altname/").
+    praefixe = ",".join(f"{s}:{str(d.get('postfach_praefix') or d.get('name', s)).strip('/')}/" for s, d in mit_gmail.items())
+    # agent.yaml postfach_entwuerfe: false -> der Agent liest und ordnet, legt aber keine Entwuerfe an (nur Karten).
+    ohne_entwurf = ",".join(s for s, d in mit_gmail.items() if d.get("postfach_entwuerfe") is False)
     # Neue Mails (ohne Thread) nur an diese festen Adressen, kommagetrennt in konfig.env.
     empfaenger = konfig().get("POSTFACH_EMPFAENGER", "")
     schreibe_env(GEHEIM_DIR / "postfach.env", {
         "GMAIL_CLIENT_ID": g.get("GMAIL_CLIENT_ID", ""), "GMAIL_CLIENT_SECRET": g.get("GMAIL_CLIENT_SECRET", ""),
         "GMAIL_REFRESH_TOKEN": g["GMAIL_REFRESH_TOKEN"], "POSTFACH_ZUGAENGE": ",".join(zugaenge),
         "POSTFACH_AGENT_PRAEFIXE": praefixe, "POSTFACH_EMPFAENGER": empfaenger,
-        "POSTFACH_KARTEN": "/karten", "POSTFACH_NUR_LESEN": "ausloeser"}, "nur fuer die Postfach-Wache")
+        "POSTFACH_KARTEN": "/karten", "POSTFACH_NUR_LESEN": "ausloeser", "POSTFACH_OHNE_ENTWURF": ohne_entwurf},
+        "nur fuer die Postfach-Wache")
     return True
 
 
@@ -892,7 +896,7 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         "ROCKETCHAT_ALLOW_INSECURE_HTTP": "true",
         "ROCKETCHAT_USER_ID": bot["user_id"],
         "ROCKETCHAT_TOKEN": g.get(f"RC_TOKEN_{slug.upper().replace('-', '_')}", ""),
-        # Der Agent mit Telegram (Kurt) liest geschaeftsfuehrung/ und nimmt Auftraege nur vom Eigentuemer an.
+        # Der Agent mit Telegram (Geschaeftsfuehrung) liest geschaeftsfuehrung/ und nimmt Auftraege nur vom Eigentuemer an.
         "ROCKETCHAT_ALLOWED_USERS": ",".join([rc_info["eigentuemer_id"]]
                                              + ([] if d.get("telegram") else list(rc_info.get("team_ids") or []))
                                              + [b["user_id"] for b in rc_info["bots"].values()]),
@@ -902,7 +906,7 @@ def agent_einrichten(slug: str, d: dict, k: dict, rc_info: dict) -> bool:
         "ROCKETCHAT_REQUIRE_MENTION": "true",
         "ROCKETCHAT_REPLY_MODE": "thread",
         "ROCKETCHAT_WS_HEARTBEAT_SECONDS": "30",
-        "ROCKETCHAT_AGENT_WRITE_TOOLS": "true" if slug == "kurt" else "false",
+        "ROCKETCHAT_AGENT_WRITE_TOOLS": "true" if d.get("telegram") else "false",  # nur der Geschaeftsfuehrungs-Agent
         "ROCKETCHAT_AGENT_FILE_UPLOADS": "false",
     })
     if telegram_token(slug, d, g):
@@ -1378,7 +1382,7 @@ def pr_text(slug: str, meta: dict, stufe: str) -> str:
     return (f"Vorschlag von **{slug}** ({meta.get('art')})\n\n**Ausloeser:** {meta.get('ausloeser')}\n\n"
             f"**Begruendung:** {meta.get('begruendung')}\n\n**Dateien:**\n{dateien}\n\n**Testfragen:**\n{tf}\n\n"
             f"**Freigabe durch:** {wer} (vom Doktor nach Rechte-Matrix bestimmt)\n\n"
-            "**So gibst du frei:** (1) Kurt in Telegram `freigeben #<nummer>` schreiben, den Bestaetigungscode zurueckschicken "
+            f"**So gibst du frei:** (1) {gf_name()} in Telegram `freigeben #<nummer>` schreiben, den Bestaetigungscode zurueckschicken "
             "(`freigeben #<nummer> Code 123456`), oder (2) hier auf GitHub mit „Approve“ auf dem aktuellen Stand; der Doktor "
             "merged beim naechsten Abgleich, wenn du nach der Rechte-Matrix freigeben darfst. Direktes Mergen hier umgeht "
             "Aenderungsprotokoll und Testfragen.\n")
@@ -1730,7 +1734,7 @@ def freigaben_abholen(defs: dict, k: dict) -> list:
                         telegram_an_eigentuemer(
                             f"Agenten-Doktor: Bestaetigung noetig\n\nFreigabe von #{nummer} \"{titel}\" (Stand {sha[:7]})\n"
                             f"Dateien:\n{liste}\n{warnung}\n"
-                            f"Nur wenn DU gerade genau diese Freigabe willst, schreib Kurt: freigeben #{nummer} Code {neu}\n"
+                            f"Nur wenn DU gerade genau diese Freigabe willst, schreib {gf_name()}: freigeben #{nummer} Code {neu}\n"
                             "Gilt 30 Minuten und nur fuer diesen Stand. Hast du nichts angefordert: ignorieren und den Doktor rufen.")
                         erg = ("Code war falsch, abgelaufen oder der PR hat sich geaendert. " if code else "") + \
                             f"Bestaetigungscode fuer #{nummer} an den Eigentuemer geschickt. Warte auf 'freigeben #{nummer} Code ...'."
@@ -1999,6 +2003,7 @@ def startseite_schreiben(k: dict, defs: dict, check_ergebnis: list | None = None
             {"zeit": jetzt().isoformat(), "pruefungen": [{"status": s, "pruefung": n, "detail": t} for s, n, t in check_ergebnis]},
             ensure_ascii=False, indent=1))
     d = k.get("DOMAIN", "")
+    cockpit = next((s for s, x in defs.items() if (Path(x.get("ordner") or "/-") / "skills" / "bestands-cockpit").exists()), "")
     karten = "".join(
         f"<div class='karte'><div class='e'>{x.get('emoji', '🤖')}</div><b>{x.get('name', s)}</b><span>{x.get('rolle', '')}</span>"
         f"<a href='https://dash.{d}/{s}/'>Dashboards</a></div>" for s, x in defs.items())
@@ -2021,7 +2026,7 @@ footer{{color:var(--grau);font-size:.85rem;margin-top:32px}}
 <a href="https://chat.{d}"><b>Team-Chat</b><span>Rocket.Chat, ein Raum je Agent</span></a>
 {f'<a href="https://miet.{d}/anmelden"><b>MietJUMP</b><span>Mietverwaltung, Freigaben</span></a>' if (BASIS / "mietjump-quelle" / "Dockerfile").exists() else ''}
 <a href="https://{d}/"><b>Leitstand</b><span>Entscheidungen der Agenten, fürs Handy</span></a>
-<a href="https://dash.{d}/vera/cockpit.html"><b>Bestands-Cockpit</b><span>Mietstand, Rueckstaende, offene Entscheidungen</span></a>
+{f'<a href="https://dash.{d}/{cockpit}/cockpit.html"><b>Bestands-Cockpit</b><span>Mietstand, Rueckstaende, offene Entscheidungen</span></a>' if cockpit else ''}
 <a href="https://dash.{d}/"><b>Dashboards</b><span>alles, was die Agenten veroeffentlichen</span></a>
 </div>
 <h2>Team</h2><div class="team">{karten}</div>
@@ -3034,6 +3039,13 @@ def gf_agenten(defs: dict) -> list:
     return sorted(s for s, d in defs.items() if d.get("telegram"))
 
 
+def gf_name(defs: dict | None = None) -> str:
+    """Anzeigename des Agenten am Telegram-Bot des Eigentuemers (telegram: true), fuer Texte an Menschen."""
+    defs = agenten_definitionen() if defs is None else defs
+    s = next(iter(gf_agenten(defs)), "")
+    return str(defs[s].get("name") or s) if s else "dem Geschaeftsfuehrungs-Agenten"
+
+
 def gf_lage_ordner(slug: str) -> Path:
     return agent_pfade(slug)["basis"] / "lage"
 
@@ -3663,8 +3675,8 @@ def cmd_agenten_check(a):
     git("add", "betrieb")
     git("commit", "-q", "-m", "Agenten-Check", check=False)
     hochladen_main(k)
-    if "kurt" in defs:
-        ausschnitt_rendern("kurt", defs["kurt"])
+    for s_ in gf_agenten(defs):
+        ausschnitt_rendern(s_, defs[s_])
     logbuch("Agenten-Check", hinweise or ["alles im Rahmen"], "wartung")
     print(text)
 

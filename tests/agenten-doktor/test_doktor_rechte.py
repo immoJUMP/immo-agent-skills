@@ -322,3 +322,30 @@ class NahausEinbindungTest(unittest.TestCase):
         c = self.d.hermes_config("vera", {"werkzeuge": ["nahaus"], "rechte": {"nahaus_direkt": ["x"]}}, self.k, {})
         koepfe = [x["mcp_servers"]["nahaus"]["headers"]["X-Nahaus-Rechte"] for x in (a, b, c)]
         self.assertEqual(len(set(koepfe)), 3, "jede Rechteaenderung aendert config.yaml")
+
+
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class UmbenennungTest(unittest.TestCase):
+    """Nach einer Umbenennung haengt nichts mehr an festen Agentennamen."""
+
+    def setUp(self):
+        self.d = doktor_laden(Path(tempfile.mkdtemp()))
+        self.d.logbuch = lambda *a, **k: None
+
+    def test_postfach_praefix_und_ohne_entwurf(self):
+        d = self.d
+        d.geheim = lambda: {"GMAIL_REFRESH_TOKEN": "r"}
+        d.konfig = lambda: {}
+        d.postfach_schluessel = lambda s: "x" * 32
+        geschrieben = {}
+        d.schreibe_env = lambda pfad, werte, kopf="": geschrieben.update(werte)
+        defs = {"anna": {"name": "Anna", "werkzeuge": ["gmail"], "postfach_praefix": "Alt/", "postfach_entwuerfe": False},
+                "ben": {"name": "Ben", "werkzeuge": ["gmail"]},
+                "chef": {"name": "Chef", "werkzeuge": []}}
+        self.assertTrue(d.postfach_konfigurieren(defs))
+        self.assertEqual(geschrieben["POSTFACH_AGENT_PRAEFIXE"], "anna:Alt/,ben:Ben/")
+        self.assertEqual(geschrieben["POSTFACH_OHNE_ENTWURF"], "anna")
+
+    def test_gf_name(self):
+        self.assertEqual(self.d.gf_name({"x": {"name": "Kai", "telegram": True}, "y": {"name": "Mila"}}), "Kai")
+        self.assertEqual(self.d.gf_name({"y": {"name": "Mila"}}), "dem Geschaeftsfuehrungs-Agenten")

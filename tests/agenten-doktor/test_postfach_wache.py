@@ -130,7 +130,7 @@ class PostfachWacheTest(unittest.TestCase):
         env = dict(os.environ, GMAIL_API_BASIS=f"http://127.0.0.1:{gport}/gmail/v1",
                    GOOGLE_TOKEN_URL=f"http://127.0.0.1:{gport}/token", GMAIL_CLIENT_ID="id",
                    GMAIL_CLIENT_SECRET="geheim", GMAIL_REFRESH_TOKEN="refresh",
-                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA},ausloeser:{LESER}", POSTFACH_NUR_LESEN="ausloeser",
+                   POSTFACH_ZUGAENGE=f"vera:{SCHLUESSEL},mila:{MILA},ausloeser:{LESER}", POSTFACH_NUR_LESEN="ausloeser", POSTFACH_OHNE_ENTWURF="mila",
                    POSTFACH_PORT=str(cls.port), POSTFACH_WARTEN_BASIS="0.05",
                    POSTFACH_EMPFAENGER="inhaber@firma.example", POSTFACH_KARTEN=cls.karten)
         cls.proz = subprocess.Popen([sys.executable, str(WACHE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -219,6 +219,15 @@ class PostfachWacheTest(unittest.TestCase):
         self.assertEqual(self.entwurf(schluessel=LESER)[0], 403)
         self.assertEqual(self.anfrage("POST", "labels", {"name": "Ausloeser/x"}, schluessel=LESER)[0], 403)
         self.assertEqual(self.anfrage("POST", "messages/m1/modify", {"addLabelIds": ["Label_1"]}, schluessel=LESER)[0], 403)
+
+    def test_ohne_entwurf(self):
+        """Ein Agent mit postfach_entwuerfe: false liest und ordnet mit eigenem Praefix, legt aber keine Entwuerfe an."""
+        self.assertEqual(self.anfrage("GET", "messages/m1?format=full", schluessel=MILA)[0], 200)
+        s, d = self.entwurf(schluessel=MILA)
+        self.assertEqual(s, 403)
+        self.assertIn("ohne-entwurf", json.dumps(d))
+        self.assertEqual(self.anfrage("POST", "labels", {"name": "Mila/gesichtet"}, schluessel=MILA)[0], 200)
+        self.assertEqual(self.entwurf()[0], 200)  # die anderen Agenten unveraendert
 
     def test_ungueltige_laenge(self):
         self.assertEqual(self.anfrage("POST", "labels", roh=b"{}", laenge="-5")[0], 400)

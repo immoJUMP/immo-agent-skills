@@ -29,6 +29,7 @@ Umgebung:
   POSTFACH_AGENT_PRAEFIXE  "mila:Mila/,vera:Vera/"  Label-Praefix je Agent (Standard: Name mit Grossbuchstaben)
   POSTFACH_EMPFAENGER      feste Adressen fuer neue Mails, mit Komma (Standard: keine)
   POSTFACH_NUR_LESEN       Zugaenge, die nur lesen duerfen, mit Komma (z. B. "ausloeser" fuer den Doktor)
+  POSTFACH_OHNE_ENTWURF    Agenten, die keine Entwuerfe anlegen duerfen (nur lesen und eigene Labels), mit Komma
   POSTFACH_DMARC_PFLICHT   "ja" (Standard) oder "nein" (nur fuer Tests ohne Authentication-Results)
   POSTFACH_KARTEN          Ordner fuer die Entwurfskarten (Standard /karten), Entscheidungen in entscheidungen/
   POSTFACH_TAKT            Sekunden zwischen zwei Blicken auf neue Entscheidungen (Standard 5)
@@ -116,6 +117,10 @@ def zugaenge() -> dict:
 
 def nur_lesen() -> set:
     return {x.strip() for x in os.environ.get("POSTFACH_NUR_LESEN", "").split(",") if x.strip()}
+
+
+def ohne_entwurf() -> set:
+    return {x.strip() for x in os.environ.get("POSTFACH_OHNE_ENTWURF", "").split(",") if x.strip()}
 
 
 def praefix(agent: str) -> str:
@@ -548,6 +553,9 @@ class Wache(BaseHTTPRequestHandler):
         aktion, erlaubte_query = treffer
         if self.command != "GET" and agent in nur_lesen():
             return self._ablehnen(agent, aktion, Abgelehnt(403, "nur-lesen", "Dieser Zugang darf nur lesen."))
+        if aktion == "entwurf-anlegen" and agent in ohne_entwurf():
+            return self._ablehnen(agent, aktion, Abgelehnt(403, "ohne-entwurf", "Du legst keine Entwuerfe an. Schreib eine Karte "
+                                                                              "fuer den Inhaber, die Antwort schreibt ein Mensch."))
         ref = pfad.split("/")[1] if pfad.startswith("messages/") or pfad.startswith("drafts/") else ""
         try:
             params = urllib.parse.parse_qsl(teil.query, keep_blank_values=True, strict_parsing=bool(teil.query))
