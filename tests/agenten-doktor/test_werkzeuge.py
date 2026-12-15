@@ -273,6 +273,8 @@ class FakeGoogle(BaseHTTPRequestHandler):
         teile = pfad.split("/")
         if methode == "GET" and pfad == "profile":
             return self._json(200, {"emailAddress": "postfach@example.test"})
+        if methode == "GET" and pfad == "about":  # Drive-Pruefaufruf von google-anmeldung.py --zweck drive-kalender
+            return self._json(200, {"user": {"emailAddress": "postfach@example.test"}})
         if methode == "GET" and pfad == "messages":
             return self._json(200, {"messages": [{"id": "m1", "threadId": "t1"}, {"id": "m2", "threadId": "t2"}],
                                     "resultSizeEstimate": 2, "nextPageToken": "weiter"})
@@ -1224,6 +1226,27 @@ class GoogleAnmeldungTest(GoogleServerMixin, unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("es fehlt: gmail.modify", r.stderr)
         self.assertNotIn("agenten-doktor|testprojekt/gmail-refresh-token", self.schluesselbund())
+
+    def test_drive_kalender_eigener_token(self):
+        """Eigener Token nur mit drive.readonly und calendar.events, das Gmail-Token bleibt unberuehrt."""
+        with open(self.kc, "w", encoding="utf-8") as f:
+            json.dump({"agenten-doktor|testprojekt/gmail-client-id": "test-client.apps.example.test",
+                       "agenten-doktor|testprojekt/gmail-client-secret": CLIENT_GEHEIM,
+                       "agenten-doktor|testprojekt/gmail-refresh-token": "alter-gmail-token"}, f)
+        self.google.scope_antwort = ("https://www.googleapis.com/auth/drive.readonly "
+                                     "https://www.googleapis.com/auth/calendar.events")
+        basis = basis_url(self.google)
+        r = ausfuehren(ANMELDUNG, "--zweck", "drive-kalender", "--postfach", "postfach@example.test", "--projekt", "testprojekt",
+                       env={"PATH": self.bin + os.pathsep + os.environ.get("PATH", ""), "GOOGLE_AUTH_URL": basis + "/auth",
+                            "GOOGLE_TOKEN_URL": basis + "/token", "DRIVE_API_BASIS": basis + "/gmail/v1/users/me",
+                            "FAKE_KC": self.kc, "FAKE_KC_LOG": self.kc_log, "FAKE_OPEN_LOG": os.path.join(self.tmp, "open.log")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.google.auth_params["scope"].split(), self.google.scope_antwort.split())
+        self.assertNotIn("include_granted_scopes", self.google.auth_params)
+        kc = self.schluesselbund()
+        self.assertEqual(kc["agenten-doktor|testprojekt/google-wache-refresh-token"], REFRESH_NEU)
+        self.assertEqual(kc["agenten-doktor|testprojekt/gmail-refresh-token"], "alter-gmail-token")
+        self.assertNotIn(REFRESH_NEU, r.stdout + r.stderr)
 
     def test_abgelehnte_anmeldung(self):
         self.google.auth_fehler = "access_denied"

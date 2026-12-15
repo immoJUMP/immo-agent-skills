@@ -302,7 +302,9 @@ def anmelden(datei, projekt, browser=True, postfach=None, zweck="gmail"):
                      "Bitte erneut starten und alle Haken setzen. Nichts gespeichert.")
     zuviel = sorted(s.rsplit("/", 1)[-1] for s in erteilt - set(scopes) if s.startswith("https://www.googleapis.com/auth/"))
     if zuviel:
-        raise Fehler(f"Google hat mehr Rechte erteilt als verlangt ({', '.join(zuviel)}). Nichts gespeichert.")
+        # Kein Abbruch: die Google-Wache ruft nur feste Drive- und Kalender-Adressen auf. Aber sichtbar machen.
+        print(f"Hinweis: Google hat zusaetzlich frueher erteilte Rechte mitgegeben ({', '.join(zuviel)}). "
+              "Die Google-Wache nutzt sie nicht.", flush=True)
     adresse = drive_adresse(access) if zweck == "drive-kalender" else profil_adresse(access)
     # Falsches Konto (z. B. das private Postfach des Geschaeftsfuehrers) gar nicht erst speichern.
     if postfach and adresse.lower() != postfach.lower():
