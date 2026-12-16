@@ -57,6 +57,10 @@ FREIGABEN = Path(os.environ.get("BROWSER_FREIGABEN", "/freigaben"))
 PROTOKOLL_VERSIONEN = ("2025-06-18", "2025-03-26", "2024-11-05")
 MAX_ANFRAGE = 256 * 1024
 MAX_SCHRITTE = 15
+# Laeuft ein Browserschritt laenger (Auftraege duerfen 600 s), gilt der Browser als haengend: Neustart des Prozesses,
+# Docker startet den Container neu (restart: unless-stopped). Ein laufender Auftrag wird danach nicht wiederholt.
+BROWSER_HAENGT_S = float(os.environ.get("BROWSER_HAENGT_S", "900"))
+WAECHTER_TAKT_S = 30
 MAX_OFFEN_JE_AGENT = 20
 FREIGABE_GUELTIG = 3 * 86400    # Browser-Auftraege veralten schneller als API-Aufrufe: die Seite aendert sich
 ANMELDE_VERSUCHE = 3            # je Stunde
@@ -290,7 +294,9 @@ class Browser:
         self.letzter_fehler = ("", 0.0)
         self.gesperrt: dict = {}
         self.anfragen: dict = {}   # (Modus Methode Host) -> Anzahl, fuer die Netzpruefung im Check
-        threading.Thread(target=self._schleife, daemon=True).start()
+        self.arbeit_seit = 0.0     # Beginn des laufenden Browserschritts, 0 = frei
+        self._arbeiter = threading.Thread(target=self._schleife_sicher, daemon=True)
+        self._arbeiter.start()
 
     # Alles, was den Browser anfasst, laeuft ueber diese Warteschlange.
     def im_browser(self, fn, timeout: float = 240):
@@ -302,9 +308,17 @@ class Browser:
             raise erg["fehler"]
         return erg.get("wert")
 
+    def _schleife_sicher(self):
+        """Endet die Schleife doch einmal, startet der ganze Prozess neu, statt still tot zu sein."""
+        try:
+            self._schleife()
+        finally:
+            neu_starten("Browser-Schleife beendet")
+
     def _schleife(self):
         while True:
             fn, fertig, erg = self._auftraege.get()
+            self.arbeit_seit = time.time()
             try:
                 self._starten()
                 erg["wert"] = fn()
@@ -312,18 +326,28 @@ class Browser:
             except Fehler as e:
                 erg["fehler"] = e
                 self.letzter_fehler = (str(e), time.time())
-            except Exception as e:  # noqa: BLE001
-                if type(e).__name__ != "TimeoutError":
-                    raise
-                erg["fehler"] = Fehler("Zeitueberschreitung: die Seite oder das Element kam nicht rechtzeitig.")
-                self.letzter_fehler = ("Zeitueberschreitung", time.time())
-            except Exception as e:  # noqa: BLE001  Browser abgestuerzt o.ae.: neu starten, nie haengen bleiben
-                erg["fehler"] = Fehler(f"Browserfehler ({type(e).__name__}). Spaeter noch einmal.")
-                self.letzter_fehler = (type(e).__name__, time.time())
-                self._stoppen()
+            except Exception as e:  # noqa: BLE001  nie die Schleife verlassen (Vorfall 16.12.: Netzfehler toetete den Thread)
+                if type(e).__name__ == "TimeoutError":
+                    erg["fehler"] = Fehler("Zeitueberschreitung: die Seite oder das Element kam nicht rechtzeitig.")
+                    self.letzter_fehler = ("Zeitueberschreitung", time.time())
+                else:  # Browser abgestuerzt, Netzfehler o.ae.: Browser schliessen, beim naechsten Auftrag neu starten
+                    erg["fehler"] = Fehler(f"Browserfehler ({type(e).__name__}). Spaeter noch einmal.")
+                    self.letzter_fehler = (type(e).__name__, time.time())
+                    self._stoppen()
             finally:
+                self.arbeit_seit = 0.0
                 self.modus = "lesen"
                 fertig.set()
+
+    def haengt(self, jetzt: float | None = None) -> str:
+        """Leer, wenn der Browser arbeitsfaehig ist, sonst der Grund."""
+        jetzt = time.time() if jetzt is None else jetzt
+        if not self._arbeiter.is_alive():
+            return "Browser-Thread ist beendet"
+        seit = self.arbeit_seit
+        if seit and jetzt - seit > BROWSER_HAENGT_S:
+            return f"Browser haengt seit {int(jetzt - seit)} s"
+        return ""
 
     def _starten(self):
         if self.ctx:
@@ -621,6 +645,23 @@ def nach_neustart() -> None:
             _json_schreiben(f, d)
 
 
+def neu_starten(grund: str) -> None:
+    """Beendet den Prozess mit Fehler. Docker startet den Container neu (restart: unless-stopped);
+    nach_neustart() meldet einen dabei unterbrochenen Auftrag als Fehler und wiederholt ihn nicht."""
+    try:
+        protokoll("-", "neustart", 500, grund[:200])
+    finally:
+        os._exit(1)
+
+
+def waechter_schleife():
+    while True:
+        time.sleep(WAECHTER_TAKT_S)
+        grund = BROWSER.haengt() if BROWSER else ""
+        if grund:
+            neu_starten(grund)
+
+
 def freigaben_schleife():
     while True:
         try:
@@ -708,7 +749,7 @@ class Wache(BaseHTTPRequestHandler):
                 pruefung = str(e)
         fehler, zeit = BROWSER.letzter_fehler
         offen = list((FREIGABEN / "offen").glob("B-*.json"))
-        self._senden(200, {"status": "ok", "angemeldet": BROWSER.angemeldet, "letzter_erfolg": BROWSER.letzter_erfolg,
+        self._senden(200, {"status": "haengt" if BROWSER.haengt() else "ok", "haengt": BROWSER.haengt(), "angemeldet": BROWSER.angemeldet, "letzter_erfolg": BROWSER.letzter_erfolg,
                            "fehler": fehler if zeit > BROWSER.letzter_erfolg else "", "pruefung": pruefung,
                            "freigaben_offen": len(offen), "ziele": sorted(ZIELE),
                            "gesperrte_hosts": dict(sorted(BROWSER.gesperrt.items(), key=lambda x: -x[1])[:30]),
@@ -798,6 +839,7 @@ def main():
     BROWSER = Browser()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     threading.Thread(target=freigaben_schleife, daemon=True).start()
+    threading.Thread(target=waechter_schleife, daemon=True).start()
     port = int(os.environ.get("BROWSER_PORT", "8093"))
     print(json.dumps({"start": f"Browser-Wache auf Port {port}", "agenten": sorted(zugaenge()), "ziele": sorted(ZIELE),
                       "proxy": bool(PROXY), "zugang": bool(os.environ.get("NAHAUS_WEB_PASSWORT"))}), flush=True)

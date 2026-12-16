@@ -209,3 +209,74 @@ class LeitstandBrowserTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SelbstheilungTest(unittest.TestCase):
+    """Vorfall 16.12.: ein Netzfehler beendete den Browser-Thread, danach lief jede Anfrage ins Zeitlimit."""
+
+    @classmethod
+    def setUpClass(cls):
+        os.environ["BROWSER_ZIELE"] = "app.nahaus.de"
+        cls.w = laden(WACHE, "browser_wache_heil")
+
+    def neuer_browser(self):
+        b = self.w.Browser.__new__(self.w.Browser)
+        b.__init__()
+        b._starten = lambda: None
+        b._stoppen = lambda: setattr(b, "gestoppt", getattr(b, "gestoppt", 0) + 1)
+        return b
+
+    def test_fremder_fehler_toetet_den_thread_nicht(self):
+        b = self.neuer_browser()
+
+        class Error(Exception):  # wie playwright._impl._errors.Error
+            pass
+
+        def kaputt():
+            raise Error("net::ERR_TUNNEL_CONNECTION_FAILED")
+
+        with self.assertRaises(self.w.Fehler) as f:
+            b.im_browser(kaputt, timeout=5)
+        self.assertIn("Browserfehler (Error)", str(f.exception))
+        self.assertEqual(b.gestoppt, 1)
+        self.assertEqual(b.im_browser(lambda: 42, timeout=5), 42)
+        self.assertEqual(b.haengt(), "")
+
+    def test_zeitlimit_bleibt_zeitlimit(self):
+        b = self.neuer_browser()
+
+        class TimeoutError(Exception):  # noqa: A001  Name wie bei Playwright
+            pass
+
+        def langsam():
+            raise TimeoutError("x")
+
+        with self.assertRaises(self.w.Fehler) as f:
+            b.im_browser(langsam, timeout=5)
+        self.assertIn("Zeitueberschreitung", str(f.exception))
+        self.assertFalse(hasattr(b, "gestoppt"))
+
+    def test_haengt_und_toter_thread_erkannt(self):
+        b = self.neuer_browser()
+        b.arbeit_seit = 1000.0
+        self.assertEqual(b.haengt(jetzt=1000.0 + self.w.BROWSER_HAENGT_S - 1), "")
+        self.assertIn("haengt", b.haengt(jetzt=1000.0 + self.w.BROWSER_HAENGT_S + 5))
+        b.arbeit_seit = 0.0
+        tot = threading.Thread(target=lambda: None)
+        tot.start()
+        tot.join()
+        b._arbeiter = tot
+        self.assertEqual(b.haengt(), "Browser-Thread ist beendet")
+
+    def test_ende_der_schleife_startet_prozess_neu(self):
+        gerufen = []
+        alt = self.w.neu_starten
+        self.w.neu_starten = gerufen.append
+        try:
+            b = self.w.Browser.__new__(self.w.Browser)
+            b._schleife = lambda: (_ for _ in ()).throw(RuntimeError("weg"))
+            with self.assertRaises(RuntimeError):
+                b._schleife_sicher()
+        finally:
+            self.w.neu_starten = alt
+        self.assertEqual(gerufen, ["Browser-Schleife beendet"])
