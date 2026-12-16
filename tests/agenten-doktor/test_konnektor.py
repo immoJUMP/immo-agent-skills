@@ -272,7 +272,7 @@ class KonnektorTest(unittest.TestCase):
                                kopf={"Authorization": f"Bearer {t['access_token']}"})
         self.assertEqual(s, 202)
         namen = {w["name"] for w in self.mcp(t["access_token"], "tools/list")[2]["result"]["tools"]}
-        self.assertEqual(namen, {"team_lage", "freigaben_offen", "auftrag_geben", "auftrag_status"})
+        self.assertEqual(namen, {"team_lage", "freigaben_offen", "auftrag_geben", "auftrag_status", "auftrag_abwarten"})
         self.assertFalse(namen & {"freigeben", "ablehnen", "senden"})
         self.assertEqual(self.mcp(t["access_token"], "gibtsnicht")[2]["error"]["code"], -32601)
 
@@ -327,6 +327,144 @@ class KonnektorTest(unittest.TestCase):
         _, t = self.token({"X-Leitstand-Benutzer": "chef"})
         codes = [self.mcp(t["access_token"], "ping")[0] for _ in range(62)]
         self.assertEqual(codes[-1], 429)
+
+    def test_abwarten_ohne_task(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Warte-Test"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        text, fehler = self.werkzeug(t["access_token"], "auftrag_abwarten", {"auftrag_id": mid, "sekunden": 1})
+        self.assertFalse(fehler)
+        self.assertIn("läuft noch", text)
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila", "name": "Mila"}, "msg": "Fertig.", "ts": "2026-12-16T09:00:00.000Z"}]
+        text, _ = self.werkzeug(t["access_token"], "auftrag_abwarten", {"auftrag_id": mid})
+        self.assertIn("hat geantwortet", text)
+        self.assertIn("Fertig.", text)
+
+    # ---- MCP 2026-07-28
+    def modern(self, token, methode, params=None, faehig=None, kopf=None, version="2026-07-28", rid=1):
+        params = dict(params or {})
+        params["_meta"] = {"io.modelcontextprotocol/protocolVersion": version,
+                           "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+                           "io.modelcontextprotocol/clientCapabilities": faehig or {}}
+        name = {"tools/call": params.get("name"), "resources/read": params.get("uri"), "tasks/get": params.get("taskId"),
+                "tasks/cancel": params.get("taskId")}.get(methode)
+        k = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
+             "MCP-Protocol-Version": version, "Mcp-Method": methode, **({"Mcp-Name": name} if name else {}), **(kopf or {})}
+        s, h, b = self.anfrage("POST", "/mcp", {"jsonrpc": "2.0", "id": rid, "method": methode, "params": params}, kopf=k)
+        return s, (json.loads(b) if b else None)
+
+    def test_discover_und_versionen(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        s, d = self.modern(t["access_token"], "server/discover")
+        r = d["result"]
+        self.assertEqual((s, r["resultType"]), (200, "complete"))
+        self.assertIn("2026-07-28", r["supportedVersions"])
+        self.assertIn("2025-11-25", r["supportedVersions"])
+        self.assertEqual(set(r["capabilities"]["extensions"]),
+                         {"io.modelcontextprotocol/tasks", "io.modelcontextprotocol/skills", "io.modelcontextprotocol/ui"})
+        self.assertIn("ttlMs", r)
+        s, d = self.modern(t["access_token"], "server/discover", version="2099-01-01",
+                           kopf={"MCP-Protocol-Version": "2099-01-01"})
+        self.assertEqual((s, d["error"]["code"]), (400, -32022))
+        s, d = self.modern(t["access_token"], "tools/list", kopf={"Mcp-Method": "tools/call"})
+        self.assertEqual((s, d["error"]["code"]), (400, -32020), "Kopf passt nicht zum Inhalt")
+        s, d = self.modern(t["access_token"], "gibtsnicht")
+        self.assertEqual((s, d["error"]["code"]), (404, -32601))
+
+    def test_modern_liste_und_lage_karte(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        werkzeuge = {w["name"]: w for w in self.modern(t["access_token"], "tools/list")[1]["result"]["tools"]}
+        self.assertNotIn("_meta", werkzeuge["team_lage"], "ohne UI-Faehigkeit keine Karte")
+        self.assertFalse(set(werkzeuge) & {"freigeben", "ablehnen", "senden"})
+        ui = {"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}}
+        werkzeuge = {w["name"]: w for w in self.modern(t["access_token"], "tools/list", faehig=ui)[1]["result"]["tools"]}
+        self.assertEqual(werkzeuge["team_lage"]["_meta"]["ui"]["resourceUri"], "ui://agenten-team/lage")
+        _, d = self.modern(t["access_token"], "resources/read", {"uri": "ui://agenten-team/lage"})
+        inhalt = d["result"]["contents"][0]
+        self.assertEqual(inhalt["mimeType"], "text/html;profile=mcp-app")
+        self.assertIn("ui/initialize", inhalt["text"])
+        aufrufe = set(__import__("re").findall(r'name: "(\w+)"', inhalt["text"]))
+        self.assertEqual(aufrufe, {"team_lage"}, "die Karte ruft nur team_lage auf")
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "team_lage", "arguments": {}}, faehig=ui)
+        r = d["result"]
+        self.assertEqual(r["structuredContent"]["offen"]["entscheidungen"], 1)
+        self.assertEqual(r["structuredContent"]["leitstand"], BASIS + "/")
+        self.assertIn("Offen im Leitstand", r["content"][0]["text"])
+
+    def test_rueckfrage_mit_auswahl(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        formular = {"elicitation": {"form": {}}}
+        vorher = len(Attrappe.posts)
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "Zähler ablesen"}},
+                           faehig=formular)
+        r = d["result"]
+        self.assertEqual(r["resultType"], "input_required")
+        frage = r["inputRequests"]["auftrag_angaben"]
+        self.assertEqual(frage["method"], "elicitation/create")
+        auswahl = frage["params"]["requestedSchema"]["properties"]["agent"]["oneOf"]
+        self.assertEqual({x["const"] for x in auswahl}, {"mila", "kai"})
+        self.assertNotIn("freig", json.dumps(frage["params"]["requestedSchema"]).lower(), "nie eine Freigabe abfragen")
+        self.assertEqual(len(Attrappe.posts), vorher, "vor der Antwort wird nichts gepostet")
+        # Abbrechen: kein Auftrag
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "Zähler ablesen"},
+                           "inputResponses": {"auftrag_angaben": {"action": "decline"}}}, faehig=formular, rid=2)
+        self.assertIn("Abgebrochen", d["result"]["content"][0]["text"])
+        self.assertEqual(len(Attrappe.posts), vorher)
+        # Auswahl angenommen: Auftrag an Mila
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "Zähler ablesen"},
+                           "inputResponses": {"auftrag_angaben": {"action": "accept", "content": {"agent": "mila"}}}},
+                           faehig=formular, rid=3)
+        self.assertFalse(d["result"]["isError"], d)
+        self.assertEqual(Attrappe.posts[-1]["roomId"], "r-mila")
+        # ohne Formular-Faehigkeit bleibt es beim Fehler mit der Agentenliste
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "x"}}, rid=4)
+        self.assertTrue(d["result"]["isError"])
+        self.assertIn("Mila", d["result"]["content"][0]["text"])
+
+    def test_abwarten_als_task(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Task-Test"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        tasks = {"extensions": {"io.modelcontextprotocol/tasks": {}}}
+        _, d = self.modern(t["access_token"], "tools/call", {"name": "auftrag_abwarten", "arguments": {"auftrag_id": mid}},
+                           faehig=tasks)
+        r = d["result"]
+        self.assertEqual((r["resultType"], r["status"]), ("task", "working"))
+        tid = r["taskId"]
+        _, d = self.modern(t["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
+        self.assertEqual(d["result"]["status"], "working")
+        self.assertIn("Mila", d["result"]["statusMessage"])
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila", "name": "Mila"}, "msg": "Zähler sind abgelesen.", "ts": "2026-12-16T09:00:00.000Z"}]
+        _, d = self.modern(t["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
+        self.assertEqual(d["result"]["status"], "completed")
+        self.assertIn("Zähler sind abgelesen.", d["result"]["result"]["content"][0]["text"])
+        # fremde Tasks gibt es nicht
+        _, t2 = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        _, d = self.modern(t2["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
+        self.assertEqual(d["error"]["code"], -32602)
+        # abbrechen beendet nur das Warten
+        _, d = self.modern(t["access_token"], "tasks/cancel", {"taskId": tid}, faehig=tasks)
+        self.assertEqual(d["result"]["resultType"], "complete")
+        _, d = self.modern(t["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
+        self.assertEqual(d["result"]["status"], "cancelled")
+
+    def test_skill_ueber_mcp(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        _, d = self.modern(t["access_token"], "skills/list")
+        eintrag = d["result"]["skills"][0]
+        self.assertEqual(eintrag["frontmatter"]["name"], "agenten-team")
+        self.assertTrue(eintrag["uri"].endswith("/agenten-team/SKILL.md"))
+        _, d = self.modern(t["access_token"], "resources/read", {"uri": eintrag["uri"]})
+        text = d["result"]["contents"][0]["text"]
+        roh = text.encode()
+        datei = eintrag["resources"][0]
+        self.assertEqual((datei["size"], datei["digest"]), (len(roh), "sha256:" + hashlib.sha256(roh).hexdigest()))
+        self.assertTrue(text.startswith("---\nname: agenten-team\n"))
+        self.assertIn('description: "' + eintrag["frontmatter"]["description"] + '"', text)
+        self.assertIn("| Mila |", text)
+        self.assertIn("nur im Leitstand", text)
+        _, d = self.modern(t["access_token"], "skills/get", {"uri": eintrag["uri"]})
+        self.assertEqual(d["result"]["skill"], eintrag)
 
 
 if __name__ == "__main__":

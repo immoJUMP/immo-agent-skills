@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lage im Agenten-Team</title>
+<!-- MCP App (io.modelcontextprotocol/ui) fuer den Konnektor: zeigt team_lage. Ohne SDK, nur postMessage (JSON-RPC).
+     Bewusst ohne Freigabe-Knoepfe: "Im Leitstand entscheiden" oeffnet nur den Leitstand im Browser. -->
+<style>
+  :root { --text:#102a43; --leise:#627d98; --linie:#d9e2ec; --flaeche:#f5f7fa; --petrol:#0b6e75; --warn:#b54708; }
+  [data-theme="dark"] { --text:#e4e7eb; --leise:#9fb3c8; --linie:#334e68; --flaeche:#1f2933; --petrol:#3ebdc4; --warn:#f79009; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:14px 16px; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--text); background:transparent; }
+  h1 { font-size:16px; margin:0 0 2px; }
+  .unter { color:var(--leise); font-size:12px; margin-bottom:12px; }
+  .zahlen { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+  .zahl { background:var(--flaeche); border:1px solid var(--linie); border-radius:10px; padding:8px 12px; min-width:92px; }
+  .zahl b { display:block; font-size:20px; }
+  .zahl span { color:var(--leise); font-size:12px; }
+  .zahl.gross b { color:var(--warn); }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--leise); margin:14px 0 6px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { padding:6px 0; border-top:1px solid var(--linie); display:flex; gap:8px; justify-content:space-between; }
+  li:first-child { border-top:0; }
+  .art { font-size:11px; color:var(--petrol); font-weight:600; white-space:nowrap; }
+  .art.dringend { color:var(--warn); }
+  .rechts { color:var(--leise); font-size:12px; white-space:nowrap; }
+  .knoepfe { display:flex; gap:8px; margin-top:14px; flex-wrap:wrap; }
+  button { font:inherit; border-radius:8px; padding:7px 12px; cursor:pointer; border:1px solid var(--linie); background:var(--flaeche); color:var(--text); }
+  button.haupt { background:var(--petrol); border-color:var(--petrol); color:#fff; }
+  .hinweis { color:var(--leise); font-size:12px; margin-top:8px; }
+  .leer { color:var(--leise); }
+</style>
+</head>
+<body>
+<h1>Lage im Agenten-Team</h1>
+<div class="unter" id="stand">Wird geladen …</div>
+<div class="zahlen" id="zahlen"></div>
+<h2>Offen im Leitstand</h2>
+<ul id="freigaben"><li class="leer">…</li></ul>
+<h2>Team</h2>
+<ul id="team"></ul>
+<div id="auftraege-block" hidden><h2>Deine Aufträge über Claude</h2><ul id="auftraege"></ul></div>
+<div class="knoepfe">
+  <button class="haupt" id="leitstand">Im Leitstand entscheiden</button>
+  <button id="aktualisieren">Aktualisieren</button>
+</div>
+<div class="hinweis">Freigeben und Ablehnen geht nur im Leitstand, nicht in Claude.</div>
+<script>
+(function () {
+  "use strict";
+  var naechsteId = 1, offen = {}, leitstand = "";
+
+  function senden(nachricht) { window.parent.postMessage(nachricht, "*"); }
+  function anfrage(methode, params) {
+    var id = naechsteId++;
+    senden({ jsonrpc: "2.0", id: id, method: methode, params: params || {} });
+    return new Promise(function (ok, fehler) { offen[id] = { ok: ok, fehler: fehler }; });
+  }
+  function benachrichtigen(methode, params) { senden({ jsonrpc: "2.0", method: methode, params: params || {} }); }
+
+  function el(tag, klasse, text) {
+    var e = document.createElement(tag);
+    if (klasse) e.className = klasse;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function zeile(links, rechts, art, dringend) {
+    var li = el("li"), l = el("div");
+    if (art) l.appendChild(el("div", "art" + (dringend ? " dringend" : ""), art));
+    l.appendChild(el("div", "", links));
+    li.appendChild(l);
+    if (rechts) li.appendChild(el("div", "rechts", rechts));
+    return li;
+  }
+  function fuellen(id, eintraege, leerText) {
+    var ul = document.getElementById(id);
+    ul.textContent = "";
+    if (!eintraege.length) { ul.appendChild(el("li", "leer", leerText)); return; }
+    eintraege.forEach(function (x) { ul.appendChild(x); });
+  }
+
+  function zeigen(d) {
+    if (!d || typeof d !== "object") return;
+    leitstand = typeof d.leitstand === "string" ? d.leitstand : leitstand;
+    var o = d.offen || {}, summe = 0;
+    Object.keys(o).forEach(function (k) { summe += Number(o[k]) || 0; });
+    var zahlen = document.getElementById("zahlen");
+    zahlen.textContent = "";
+    [["Offen gesamt", summe, summe > 20], ["Entscheidungen", o.entscheidungen || 0], ["Mails", o.mails || 0],
+     ["Nahaus", (o.nahaus || 0) + (o.browser || 0)], ["Termine", o.kalender || 0]].forEach(function (z) {
+      var k = el("div", "zahl" + (z[2] ? " gross" : ""));
+      k.appendChild(el("b", "", String(z[1])));
+      k.appendChild(el("span", "", z[0]));
+      zahlen.appendChild(k);
+    });
+    fuellen("freigaben", (d.freigaben || []).slice(0, 12).map(function (f) {
+      return zeile(f.titel || "", [f.agent, f.zeit].filter(Boolean).join(", "), f.art, f.art === "Dringend");
+    }), "Gerade ist nichts offen.");
+    fuellen("team", (d.team || []).map(function (t) {
+      return zeile(t.name + (t.rolle ? " · " + t.rolle : ""), "zuletzt " + (t.zuletzt || "?"));
+    }), "Kein Agent eingerichtet.");
+    var a = d.auftraege || [];
+    document.getElementById("auftraege-block").hidden = !a.length;
+    fuellen("auftraege", a.map(function (x) { return zeile("an " + x.agent + ", " + x.zeit, x.stand); }), "");
+    var jetzt = new Date();
+    document.getElementById("stand").textContent = "Stand " + jetzt.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr";
+    groesseMelden();
+  }
+
+  function groesseMelden() {
+    benachrichtigen("ui/notifications/size-changed", { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight });
+  }
+
+  window.addEventListener("message", function (ev) {
+    var m = ev.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id !== undefined && !m.method && offen[m.id]) {
+      var p = offen[m.id]; delete offen[m.id];
+      if (m.error) p.fehler(m.error); else p.ok(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") { zeigen((m.params || {}).structuredContent); return; }
+    if (m.method === "ui/notifications/host-context-changed") { thema((m.params || {}).theme); return; }
+    if (m.method === "ui/resource-teardown" || m.method === "ping") { senden({ jsonrpc: "2.0", id: m.id, result: {} }); }
+  });
+
+  function thema(t) { if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t); }
+
+  document.getElementById("aktualisieren").addEventListener("click", function () {
+    document.getElementById("stand").textContent = "Wird aktualisiert …";
+    anfrage("tools/call", { name: "team_lage", arguments: {} }).then(function (r) { zeigen(r && r.structuredContent); },
+      function () { document.getElementById("stand").textContent = "Aktualisieren ging gerade nicht."; });
+  });
+  document.getElementById("leitstand").addEventListener("click", function () {
+    if (leitstand) anfrage("ui/open-link", { url: leitstand }).catch(function () {});
+  });
+
+  if (window.ResizeObserver) new ResizeObserver(groesseMelden).observe(document.body);
+  anfrage("ui/initialize", { appInfo: { name: "Lage im Agenten-Team", version: "1.0" },
+    appCapabilities: { availableDisplayModes: ["inline"] }, protocolVersion: "2026-01-26" })
+    .then(function (r) {
+      thema(r && r.hostContext && r.hostContext.theme);
+      benachrichtigen("ui/notifications/initialized", {});
+    }, function () { benachrichtigen("ui/notifications/initialized", {}); });
+})();
+</script>
+</body>
+</html>
