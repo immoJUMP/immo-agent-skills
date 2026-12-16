@@ -853,7 +853,7 @@ async function teamLaden() {
 // Nur lesen: keine Schalter, keine Karten, nichts, was schreibt.
 const PZ_FARBE = { live: "gruen", gebaut: "gelb", regel: "gelb", entwurf: "gelb", unklar: "gelb", fehlt: "rot", mensch: "leise", pausiert: "leise" };
 function prozesseZeichnen(d) {
-  const ziel = $("#prozesse"); ziel.textContent = "";
+  const ziel = $("#prozesse-liste"); ziel.textContent = "";
   const ps = d.prozesse || [], orte = d.orte || {}, st = d.status_texte || {};
   if (!ps.length) { ziel.append(knoten("p", "hinweis", "Noch keine Prozessliste im Wissens-Repo (team/prozesse/prozessliste.yaml).")); return; }
   if (d.status !== "stable") {
