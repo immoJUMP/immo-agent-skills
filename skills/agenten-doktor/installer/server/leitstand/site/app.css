@@ -315,3 +315,20 @@ dialog#profil[open]{display:flex;flex-direction:column;animation:auf .22s ease-o
   .org-bereiche{grid-template-columns:1fr;padding-top:0}
   .org-suche{top:calc(58px + env(safe-area-inset-top))}
 }
+
+/* Prozesse (nur lesen) */
+.pz-entwurf{background:var(--gelb-hell);color:var(--text)}
+.pz-entwurf b{color:var(--gelb)}
+.pz-summe{color:var(--leise);font-size:.85rem;margin:0 4px 6px}
+.pz-familie{font-size:1rem;margin:22px 4px 8px}
+.pz-familie span{color:var(--leise);font-weight:500}
+.pz-zeile{align-items:flex-start}
+.pz-id{flex:none;width:34px;padding-top:2px;color:var(--leise);font-size:.75rem;font-weight:700;font-variant-numeric:tabular-nums}
+.pz-mitte{min-width:0;flex:1}
+.pz-mitte span{display:block}
+.pz-offen{font-size:.76rem!important;margin-top:2px}
+.pz-status{flex:none;margin-left:auto;max-width:42%;text-align:right;font-weight:700;font-size:.7rem;padding:3px 9px;border-radius:20px}
+.pz-gruen{background:var(--gruen-hell);color:var(--gruen)}
+.pz-gelb{background:var(--gelb-hell);color:var(--gelb)}
+.pz-rot{background:var(--dringend-hell);color:var(--dringend)}
+.pz-leise{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--leise)}

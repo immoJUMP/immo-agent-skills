@@ -849,6 +849,63 @@ async function teamLaden() {
   } catch (e) { /* ohne Profile bleibt die einfache Liste */ }
 }
 
+// Prozesse: Prozessliste aus dem Wissens-Repo (team/prozesse/prozessliste.yaml), vom Doktor als prozesse.json erzeugt.
+// Nur lesen: keine Schalter, keine Karten, nichts, was schreibt.
+const PZ_FARBE = { live: "gruen", gebaut: "gelb", regel: "gelb", entwurf: "gelb", unklar: "gelb", fehlt: "rot", mensch: "leise", pausiert: "leise" };
+function prozesseZeichnen(d) {
+  const ziel = $("#prozesse"); ziel.textContent = "";
+  const ps = d.prozesse || [], orte = d.orte || {}, st = d.status_texte || {};
+  if (!ps.length) { ziel.append(knoten("p", "hinweis", "Noch keine Prozessliste im Wissens-Repo (team/prozesse/prozessliste.yaml).")); return; }
+  if (d.status !== "stable") {
+    const h = knoten("p", "hinweis pz-entwurf");
+    h.append(knoten("b", "", d.hinweis || "Entwurf, noch nicht bestätigt."));
+    if (d.stand) h.append(knoten("span", "", " " + d.stand));
+    ziel.append(h);
+  }
+  const zaehl = {}; ps.forEach(p => { zaehl[p.wo] = (zaehl[p.wo] || 0) + 1; });
+  const offen = ps.filter(p => !p.verantwortlich || p.verantwortlich === "offen").length;
+  ziel.append(knoten("p", "pz-summe", `${ps.length} Prozesse · ` + ["hermes", "mac", "beide", "nicht"].filter(w => zaehl[w])
+    .map(w => `${orte[w] || w} ${zaehl[w]}`).join(" · ") + (offen ? ` · ohne Verantwortlichen ${offen}` : "")));
+  const namen = (d.familien || []).map(f => f.name);
+  ps.forEach(p => { if (!namen.includes(p.familie)) namen.push(p.familie); });
+  namen.forEach(fam => {
+    const liste = ps.filter(p => p.familie === fam); if (!liste.length) return;
+    const kopf = knoten("h3", "pz-familie", fam); kopf.append(knoten("span", "", ` ${liste.length}`)); ziel.append(kopf);
+    const box = knoten("div", "liste");
+    liste.forEach(p => {
+      const z = knoten("div", "zeile pz-zeile");
+      z.append(knoten("span", "pz-id", p.id));
+      const mitte = knoten("div", "pz-mitte");
+      mitte.append(knoten("b", "", p.name));
+      mitte.append(knoten("span", "", [p.agent, orte[p.wo] || p.wo].filter(Boolean).join(" · ")));
+      mitte.append(knoten("span", "pz-offen", `Verantwortlich: ${p.verantwortlich || "offen"} · Freigabegrenze: ${p.freigabegrenze || "offen"}`));
+      z.append(mitte, knoten("span", `pz-status pz-${PZ_FARBE[p.status] || "leise"}`, st[p.status] || p.status));
+      box.append(z);
+    });
+    ziel.append(box);
+  });
+  const quer = d.querprobleme || [];
+  if (quer.length) {
+    ziel.append(knoten("h3", "pz-familie", "Querprobleme"));
+    const box = knoten("div", "liste");
+    quer.forEach(q => { const z = knoten("div", "zeile"); const m = knoten("div", "pz-mitte"); m.append(knoten("b", "", q.titel), knoten("span", "", q.text)); z.append(m); box.append(z); });
+    ziel.append(box);
+  }
+  const luecken = d.luecken || [];
+  if (luecken.length) {
+    ziel.append(knoten("h3", "pz-familie", "Lücken"));
+    const box = knoten("div", "liste");
+    luecken.forEach(l => { const z = knoten("div", "zeile"); const m = knoten("div", "pz-mitte"); m.append(knoten("b", "", l.titel), knoten("span", "", (l.punkte || []).join(" · "))); z.append(m); box.append(z); });
+    ziel.append(box);
+  }
+}
+async function prozesseLaden() {
+  try {
+    const r = await fetch("/api/prozesse", { credentials: "same-origin", cache: "no-store" });
+    if (r.ok) prozesseZeichnen(await r.json());
+  } catch (e) { /* ohne Prozessliste bleibt der Hinweis stehen */ }
+}
+
 async function laden(frisch = false) {
   try {
     const r = await fetch("/api/lage" + (frisch ? "?frisch=1" : ""), { credentials: "same-origin", cache: "no-store" });
@@ -873,7 +930,9 @@ $("#neu").onclick = () => laden(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) laden(); });
 laden();
 teamLaden();
+prozesseLaden();
 if (location.hash.startsWith("#team")) { const t = $("#tab-team"); if (t) t.click(); }
+if (location.hash === "#prozesse") { const t = $("#tab-prozesse"); if (t) t.click(); }
 setInterval(() => { if (!document.hidden) laden(); }, 30000);
 
 // Anzeigename einer Kennung aus benutzer.json im Leitstand.

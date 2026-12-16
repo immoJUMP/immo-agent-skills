@@ -640,6 +640,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.senden(200, (DATEN / "browser-freigaben" / "bilder" / f"{bid}-{int(n)}.png").read_bytes(), "image/png")
             except OSError:
                 return self.senden(404, {"fehler": "kein Bild"})
+        if pfad == "/api/prozesse":  # Prozessliste, vom Doktor aus dem Wissens-Repo erzeugt; nur lesen
+            try:
+                return self.senden(200, json.loads((DATEN / "prozesse.json").read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                return self.senden(200, {"prozesse": []})
         if pfad == "/api/team":  # Team-Profile, vom Doktor aus dem Wissens-Repo erzeugt; nur lesen
             try:
                 return self.senden(200, json.loads((DATEN / "team.json").read_text(encoding="utf-8")))

@@ -2378,6 +2378,56 @@ def organigramm() -> dict:
     return erg
 
 
+PROZESS_WO = ("hermes", "mac", "beide", "nicht")
+
+
+def prozessliste() -> dict:
+    """team/prozesse/prozessliste.yaml aus dem Wissens-Repo fuer den Leitstand (Bereich Prozesse, nur lesen).
+    Nur bekannte Felder, Texte gekuerzt. Fehlt die Datei oder ist sie kaputt: leere Liste."""
+    leer = {"prozesse": []}
+    try:
+        d = yaml.safe_load((WISSEN / "team" / "prozesse" / "prozessliste.yaml").read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return leer
+    if not isinstance(d, dict):
+        return leer
+
+    def text(x, n=200):
+        return str(x if x is not None else "").strip()[:n]
+
+    def dicts(x):
+        return [e for e in x if isinstance(e, dict)] if isinstance(x, list) else []
+    orte = d.get("orte") if isinstance(d.get("orte"), dict) else {}
+    st = d.get("status_texte") if isinstance(d.get("status_texte"), dict) else {}
+    prozesse = []
+    for p in dicts(d.get("prozesse"))[:300]:
+        if not text(p.get("name")):
+            continue
+        wo = text(p.get("wo"), 10)
+        prozesse.append({"id": text(p.get("id"), 12), "name": text(p.get("name"), 120), "familie": text(p.get("familie"), 80),
+                         "agent": text(p.get("agent"), 80), "wo": wo if wo in PROZESS_WO else "",
+                         "status": text(p.get("status"), 30), "verantwortlich": text(p.get("verantwortlich"), 80),
+                         "freigabegrenze": text(p.get("freigabegrenze"), 300)})
+    return {"status": text(d.get("status"), 20), "stand": text(d.get("stand"), 120), "hinweis": text(d.get("hinweis"), 200),
+            "orte": {k: text(v, 40) for k, v in orte.items() if k in PROZESS_WO},
+            "status_texte": {text(k, 30): text(v, 80) for k, v in list(st.items())[:20]},
+            "familien": [{"name": text(f.get("name"), 80), "icon": text(f.get("icon"), 30)}
+                         for f in dicts(d.get("familien"))[:30] if text(f.get("name"))],
+            "prozesse": prozesse,
+            "querprobleme": [{"titel": text(q.get("titel"), 80), "text": text(q.get("text"), 400)}
+                             for q in dicts(d.get("querprobleme"))[:20] if text(q.get("titel"))],
+            "luecken": [{"titel": text(l.get("titel"), 80),
+                         "punkte": [text(x, 200) for x in (l.get("punkte") if isinstance(l.get("punkte"), list) else [])][:20]}
+                        for l in dicts(d.get("luecken"))[:20] if text(l.get("titel"))]}
+
+
+def prozesse_schreiben() -> int:
+    """daten/leitstand/prozesse.json aus der Prozessliste (nur lesen im Leitstand)."""
+    d = prozessliste()
+    sicher_schreiben(DATEN / "leitstand" / "prozesse.json", json.dumps(d, ensure_ascii=False, indent=1))
+    return len(d["prozesse"])
+
+
 def team_profile_schreiben(defs: dict) -> int:
     """daten/leitstand/team.json und die Bilder unter daten/leitstand/team/ (nur lesen im Leitstand)."""
     profile = team_profile(defs)
@@ -2503,6 +2553,10 @@ def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:
         team_profile_schreiben(defs)
     except Exception as e:  # noqa: BLE001  Profile duerfen das Ausrollen nie blockieren
         logbuch("Team-Profile nicht geschrieben", [str(e)[:300]], "warnung")
+    try:
+        prozesse_schreiben()
+    except Exception as e:  # noqa: BLE001  die Prozessliste darf das Ausrollen nie blockieren
+        logbuch("Prozessliste nicht geschrieben", [str(e)[:300]], "warnung")
     besitz_setzen(DATEN / "leitstand", 65534)
     g = geheim()
     try:
