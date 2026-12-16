@@ -589,6 +589,8 @@ function zeichnen() {
 // Team: Profile aller Agenten (vom Doktor aus dem Wissens-Repo erzeugt). Nur lesen, nichts bearbeiten.
 // Galerie mit Bild, Name und Rolle; ein Klick oeffnet das Profil, darin blaettern mit Pfeilen, Wischen und Tastatur.
 let profile = null;
+let org = {};
+let suche = "";
 let profilIndex = -1;
 const TEAM_ICON = {
   links: '<path d="m15 18-6-6 6-6"/>', rechts: '<path d="m9 18 6-6-6-6"/>', zu: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
@@ -598,6 +600,13 @@ const TEAM_ICON = {
   selbst: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
   server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
   mac: '<rect width="18" height="12" x="3" y="4" rx="2"/><path d="M2 20h20"/>',
+  suche: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  euro: '<path d="M4 10h12"/><path d="M4 14h9"/><path d="M19 6a7.7 7.7 0 0 0-5.2-2A7.9 7.9 0 0 0 6 12c0 4.4 3.5 8 7.8 8 2 0 3.8-.8 5.2-2"/>',
+  building: '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
+  briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
+  chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
 };
 const teamSvg = (n, k = "i") => `<svg class="${k}" viewBox="0 0 24 24" aria-hidden="true">${TEAM_ICON[n]}</svg>`;
 function knoten(tag, klasse, text) {
@@ -614,21 +623,114 @@ function liveInfo(p) {
   return { offen, text: (offen ? `${offen} offen · ` : "") + (l.letzte ? `aktiv ${alter(l.letzte)}` : "noch keine Meldung"),
     chat: lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(l.raum)}` : "" };
 }
+// Organigramm: Geschaeftsfuehrung oben, darunter die Abteilungen mit ihren Agenten (wie im Organigramm des Kunden).
+// Die Suche findet Namen, Rollen, Skills, Werkzeuge und Aufgaben; Enter oeffnet den ersten Treffer.
+function kuerzel(name) { return name.split(/\s+/).map(w => w[0] || "").join("").slice(0, 2).toUpperCase(); }
+function personKarte(p, i) {
+  const k = knoten("button", "person" + (p.wo === "server" ? " server" : "")); k.type = "button";
+  k.setAttribute("aria-label", `${[p.name, p.nachname].filter(Boolean).join(" ")}, ${p.rolle}: Profil öffnen`);
+  const rahmen = knoten("div", "person-bild"); rahmen.append(bild(p, "foto"));
+  if (p.foto) rahmen.append(knoten("span", "ki", "KI"));
+  const t = knoten("div", "person-text");
+  t.append(knoten("b", "", [p.name, p.nachname].filter(Boolean).join(" ")), knoten("span", "person-rolle", p.rolle));
+  const l = liveInfo(p);
+  const st = knoten("span", "person-stand" + (p.wo === "server" ? " live" : ""));
+  st.textContent = p.wo === "server" ? (l ? "Im Chat · " + l.text : "Im Chat") : "Noch in Claude";
+  t.append(st);
+  k.append(rahmen, t);
+  k.onclick = () => profilOeffnen(i);
+  return k;
+}
+function geplantKarte(x) {
+  const k = knoten("div", "person geplant");
+  const r = knoten("div", "person-bild"); r.append(knoten("div", "foto ohne", kuerzel(x.name)));
+  const t = knoten("div", "person-text");
+  t.append(knoten("b", "", x.name), knoten("span", "person-rolle", x.rolle), knoten("span", "person-stand", "Geplant"));
+  k.append(r, t); return k;
+}
+function trefferGrund(p, q) {
+  const has = x => (x || "").toLowerCase().includes(q);
+  if (has(p.name) || has(p.nachname) || has(p.rolle)) return "";
+  const sk = (p.skills || []).find(x => has(x.name) || has(x.text)); if (sk) return "Skill: " + sk.name;
+  const wz = (p.werkzeuge || []).find(has); if (wz) return "Werkzeug: " + wz;
+  const pr = (p.prinzipien || []).find(has); if (pr) return "Prinzip: " + pr;
+  const r = p.rechte || {};
+  const re_ = [].concat(r.liest || [], r.schlaegt_vor || [], r.nach_freigabe || [], r.darf_selbst || []).find(has); if (re_) return "Recht: " + re_;
+  if (has(p.identitaet)) return "In der Aufgabe erwähnt";
+  const b = (org.bereiche || []).find(x => x.id === p.bereich); if (b && has(b.titel)) return "Abteilung: " + b.titel;
+  return null;
+}
 function teamZeichnen() {
-  const team = $("#team"); team.textContent = ""; team.className = "galerie";
-  profile.forEach((p, i) => {
-    const k = knoten("button", "kachel" + (p.wo === "server" ? " server" : "")); k.type = "button";
-    k.setAttribute("aria-label", `${p.name}, ${p.rolle}: Profil öffnen`);
-    const rahmen = knoten("div", "kachel-bild"); rahmen.append(bild(p, "avatar"));
-    if (p.wo === "server") rahmen.append(knoten("span", "punkt"));
-    k.append(rahmen, knoten("b", "kachel-name", p.name), knoten("span", "kachel-rolle", p.rolle));
-    const l = liveInfo(p);
-    k.append(knoten("span", "kachel-ort", p.wo === "server" ? (l ? l.text : "Server") : "Claude auf dem Agenten-Mac"));
-    k.onclick = () => profilOeffnen(i);
-    team.append(k);
-  });
+  const team = $("#team"); team.textContent = ""; team.className = "org";
+  const kopf = knoten("div", "org-suche");
+  kopf.innerHTML = teamSvg("suche");
+  const feld = knoten("input"); feld.type = "search"; feld.id = "team-suche"; feld.value = suche; feld.autocomplete = "off";
+  feld.placeholder = "Name, Rolle oder Aufgabe suchen"; feld.setAttribute("aria-label", "Team durchsuchen");
+  const zahl_ = knoten("span", "org-zahl");
+  kopf.append(feld, zahl_); team.append(kopf);
+  const flaeche = knoten("div", "org-flaeche"); team.append(flaeche);
+  const malen = () => {
+    flaeche.textContent = "";
+    const q = suche.trim().toLowerCase();
+    if (q) {
+      const liste = knoten("div", "org-treffer");
+      profile.forEach((p, i) => {
+        const g = trefferGrund(p, q); if (g === null) return;
+        const k = personKarte(p, i); if (g) $(".person-text", k).append(knoten("span", "person-grund", g));
+        liste.append(k);
+      });
+      zahl_.textContent = liste.children.length === 1 ? "1 Treffer" : `${liste.children.length} Treffer`;
+      flaeche.append(liste.children.length ? liste : knoten("p", "hinweis", "Kein Agent passt. Versuch eine Aufgabe, z. B. Mängel, Belege oder Fristen."));
+      return;
+    }
+    zahl_.textContent = `${profile.length} Agenten`;
+    const baum = knoten("div", "org-baum");
+    if (org.spitze) {
+      const sp = knoten("div", "org-spitze");
+      const h = knoten("div", "org-kopf"); h.innerHTML = teamSvg("briefcase"); h.append(knoten("b", "", org.spitze.titel)); sp.append(h);
+      const leute = knoten("div", "org-chefs");
+      (org.spitze.personen || []).forEach(x => {
+        const c = knoten("div", "chef"); c.append(knoten("span", "chef-bild", kuerzel(x.name)));
+        const t = knoten("div"); t.append(knoten("b", "", x.name), knoten("span", "", x.rolle)); c.append(t); leute.append(c);
+      });
+      sp.append(leute);
+      if (org.spitze.text) sp.append(knoten("p", "org-text", org.spitze.text));
+      baum.append(sp);
+    }
+    const bereiche = (org.bereiche || []).length ? org.bereiche : [{ id: "", titel: "Team", icon: "", geplant: [] }];
+    const reihe = knoten("div", "org-bereiche"); reihe.style.setProperty("--n", bereiche.length);
+    bereiche.forEach(b => {
+      const leute = profile.map((p, i) => [p, i]).filter(([p]) => b.id ? p.bereich === b.id : true);
+      const sec = knoten("section", "org-bereich");
+      const h = knoten("header", "org-kopf"); h.innerHTML = TEAM_ICON[b.icon] ? teamSvg(b.icon) : "";
+      const ht = knoten("div"); ht.append(knoten("b", "", b.titel));
+      const live = leute.filter(([p]) => p.wo === "server").length;
+      ht.append(knoten("span", "", `${leute.length} ${leute.length === 1 ? "Agent" : "Agenten"}` + (live ? `, ${live} im Chat` : "")
+        + ((b.geplant || []).length ? `, ${b.geplant.length} geplant` : "")));
+      h.append(ht); sec.append(h);
+      const l = knoten("div", "org-leute");
+      leute.forEach(([p, i]) => l.append(personKarte(p, i)));
+      (b.geplant || []).forEach(x => l.append(geplantKarte(x)));
+      sec.append(l); reihe.append(sec);
+    });
+    const ohne = profile.map((p, i) => [p, i]).filter(([p]) => (org.bereiche || []).length && !org.bereiche.some(b => b.id === p.bereich));
+    baum.append(reihe);
+    if (ohne.length) { const l = knoten("div", "org-leute"); ohne.forEach(([p, i]) => l.append(personKarte(p, i))); baum.append(l); }
+    flaeche.append(baum);
+    if (profile.some(p => p.foto)) flaeche.append(knoten("p", "org-fuss", "Alle Agenten sind KI. Die Porträts sind KI-erzeugt und zeigen keine echten Menschen."));
+  };
+  feld.oninput = () => { suche = feld.value; malen(); };
+  feld.onkeydown = e => {
+    if (e.key === "Enter") { const k = $(".org-treffer .person", flaeche); if (k) k.click(); }
+    if (e.key === "Escape") { suche = ""; feld.value = ""; malen(); }
+  };
+  malen();
   if (profilIndex >= 0) profilZeichnen();
 }
+document.addEventListener("keydown", e => {
+  const f = $("#team-suche");
+  if (e.key === "/" && f && document.activeElement !== f && !$("#profil").open && $("#seite-team").classList.contains("aktiv")) { e.preventDefault(); f.focus(); }
+});
 function abschnitt(ziel, titel, eintraege, art = "liste") {
   if (!eintraege || !eintraege.length) return;
   const s = knoten("section", "p-abschnitt"); s.append(knoten("h4", "", titel));
@@ -654,6 +756,11 @@ function profilZeichnen() {
   kopf.append(bild(p, "p-avatar"));
   const t = knoten("div", "p-titel");
   t.append(knoten("h3", "", [p.name, p.nachname].filter(Boolean).join(" ")), knoten("p", "p-rolle", p.rolle));
+  const ber = (org.bereiche || []).find(b => b.id === p.bereich);
+  const marken = knoten("p", "p-marken");
+  if (ber) marken.append(knoten("span", "marke", ber.titel));
+  marken.append(knoten("span", "marke ki-marke", p.foto ? "KI-Agent · Porträt KI-erzeugt" : "KI-Agent"));
+  t.append(marken);
   const ort = knoten("p", "p-ort"); ort.innerHTML = teamSvg(p.wo === "server" ? "server" : "mac");
   ort.append(knoten("span", "", p.wo_text || (p.wo === "server" ? "Server" : "Claude auf dem Agenten-Mac")));
   t.append(ort);
@@ -722,7 +829,10 @@ async function teamLaden() {
     if (!r.ok) return;
     const d = await r.json();
     profile = d.agenten || [];
+    org = d.organigramm || {};
     if (!profile.length) return;
+    const rang = id => { const i = (org.bereiche || []).findIndex(b => b.id === id); return i < 0 ? 99 : i; };
+    profile = profile.map((p, i) => [p, i]).sort((a, b) => rang(a[0].bereich) - rang(b[0].bereich) || a[1] - b[1]).map(x => x[0]);
     teamZeichnen();
     const m = location.hash.match(/^#team\/([a-z0-9-]+)$/);
     const i = m ? profile.findIndex(p => p.slug === m[1]) : -1;

@@ -70,7 +70,7 @@ DATEIEN = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js"
            "/app.css": ("app.css", "text/css; charset=utf-8"), "/manifest.json": ("manifest.json", "application/manifest+json")}
 # Marke des Kunden (Logo, Farben, App-Icon): liegt nur auf dem Server unter DATEN/marke, nie im Repo.
 APP_ICONS = ("/icon-192.png", "/icon-512.png", "/icon-maskable.png", "/apple-touch-icon.png")
-TEAM_BILD = re.compile(r"^/team/([a-z][a-z0-9-]{0,30})\.svg$")
+TEAM_BILD = re.compile(r"^/team/([a-z][a-z0-9-]{0,30})\.(svg|jpg)$")
 MARKE = {"/marke.css": ("marke.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml"),
          "/icon.png": ("icon.png", "image/png")}
 WICHTIG_MAX = 500
@@ -648,7 +648,8 @@ class Handler(BaseHTTPRequestHandler):
         m = TEAM_BILD.match(pfad)
         if m:
             try:
-                return self.senden(200, (DATEN / "team" / f"{m.group(1)}.svg").read_bytes(), "image/svg+xml")
+                return self.senden(200, (DATEN / "team" / f"{m.group(1)}.{m.group(2)}").read_bytes(),
+                                   "image/svg+xml" if m.group(2) == "svg" else "image/jpeg")
             except OSError:
                 return self.senden(404, {"fehler": "kein Bild"})
         if pfad == "/manifest.json":  # Marke des Kunden (Name, Farben) vor dem allgemeinen Manifest; ohne Anmeldung abrufbar

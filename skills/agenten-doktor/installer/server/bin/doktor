@@ -7,6 +7,7 @@ Geheimnisse: nur aus /opt/agenten/geheim/geheim.env, nie in argv, nie in der Aus
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
 import fnmatch
 import hashlib
@@ -387,8 +388,10 @@ class RocketChat:
     def raum(self, name: str, mitglieder: list, privat=True, thema="") -> str:
         art = "groups" if privat else "channels"
         s, d = self.api("GET", f"rooms.info?roomName={name}")
+        bisher = None
         if s == 200 and d.get("success"):
             rid = d["room"]["_id"]
+            bisher = d["room"].get("topic") or ""
             for m in mitglieder:
                 self.api("POST", f"{art}.invite", {"roomId": rid, "username": m})
         else:
@@ -396,9 +399,26 @@ class RocketChat:
             if s != 200 or not d.get("success"):
                 raise Fehler(f"Raum {name} nicht angelegt: {d.get('error', s)}")
             rid = (d.get("group") or d.get("channel"))["_id"]
-        if thema:
+        if thema and thema != bisher:  # jede Aenderung erzeugt eine Systemnachricht im Raum
             self.api("POST", f"{art}.setTopic", {"roomId": rid, "topic": thema})
         return rid
+
+    def avatar_setzen(self, user_id: str, daten: bytes, dateiname: str, typ: str) -> bool:
+        """Profilbild eines Kontos setzen (Admin, multipart wie das Hochladen im Browser)."""
+        grenze = "----doktor" + secrets.token_hex(12)
+        kopf_teile = (f"--{grenze}\r\nContent-Disposition: form-data; name=\"userId\"\r\n\r\n{user_id}\r\n"
+                      f"--{grenze}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{dateiname}\"\r\n"
+                      f"Content-Type: {typ}\r\n\r\n").encode()
+        req = urllib.request.Request(f"{self.basis}/api/v1/users.setAvatar", method="POST",
+                                     data=kopf_teile + daten + f"\r\n--{grenze}--\r\n".encode())
+        req.add_header("Content-Type", f"multipart/form-data; boundary={grenze}")
+        for k_, v in (self.kopf or {}).items():
+            req.add_header(k_, v)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status == 200
+        except (urllib.error.URLError, OSError):
+            return False
 
 
 # ---------------------------------------------------------------- Agenten-Definitionen
@@ -2147,14 +2167,25 @@ def rocketchat_einrichten(k: dict, defs: dict) -> dict:
             logbuch(f"Rocket.Chat-Konto fuer {slug} nicht eingerichtet", [str(e)[:300]], "fehler")
     defs = {s_: d_ for s_, d_ in defs.items() if s_ not in fehlgeschlagen}
     alle_bots = list(defs.keys())
-    rci["raeume"]["team"] = rc.raum("team", [eig_name] + team_namen + alle_bots, privat=True, thema="Ganzes Team. Agenten antworten hier nur, wenn du sie mit @Name ansprichst.")
+    try:
+        themen = raum_texte(defs, rci)
+    except Exception as e:  # noqa: BLE001  Organigramm kaputt: alte Standardthemen
+        themen = {}
+        logbuch("Raumthemen aus dem Organigramm nicht erzeugt", [str(e)[:200]], "warnung")
+    rci["raeume"]["team"] = rc.raum("team", [eig_name] + team_namen + alle_bots, privat=True,
+                                    thema=(themen.get("team") or {}).get("thema") or "Ganzes Team. Agenten antworten hier nur, wenn du sie mit @Name ansprichst.")
     for slug, d in defs.items():
         raum = rci["bots"][slug]["raum"]
         rci["raeume"][raum] = rc.raum(raum, [eig_name, slug] + ([] if d.get("telegram") else team_namen), privat=True,
-                                      thema=f"Arbeitsraum von {d.get('name', slug)}. Hier antwortet {d.get('name', slug)} ohne @-Erwaehnung.")
+                                      thema=(themen.get(raum) or {}).get("thema")
+                                      or f"Arbeitsraum von {d.get('name', slug)}. Hier antwortet {d.get('name', slug)} ohne @-Erwaehnung.")
         for weitere in ((d.get("rocketchat") or {}).get("weitere_raeume") or []):
             if weitere != "team":
                 rci["raeume"][weitere] = rc.raum(weitere, [eig_name, slug] + ([] if d.get("telegram") else team_namen), privat=True)
+    try:
+        rc_auftritt(rc, defs, rci, themen, z)
+    except Exception as e:  # noqa: BLE001  Bilder und Beschreibungen sind Kuer, die Einrichtung bleibt gueltig
+        logbuch("Profilbilder oder Raumbeschreibungen nicht gesetzt", [str(e)[:300]], "warnung")
     zustand_speichern(z)
     return rci
 
@@ -2234,7 +2265,9 @@ def team_profile(defs: dict) -> list:
              "skills": [{"name": s, "text": ""} for s in _liste(b.get("skills"))], "werkzeuge": _liste(b.get("werkzeuge")),
              "rechte": {k_: _liste((b.get("rechte") or {}).get(k_)) for k_ in ("liest", "schlaegt_vor", "nach_freigabe", "darf_selbst")},
              "wo": "claude", "wo_text": str(b.get("wo_text") or "Claude auf dem Agenten-Mac"), "quelle": str(b.get("quelle") or ""),
-             "bild": f"/team/{slug}.svg" if (ordner / "bilder" / f"{slug}.svg").is_file() else ""}
+             "bereich": str(b.get("bereich") or ""), "foto": (ordner / "bilder" / f"{slug}.jpg").is_file(),
+             "bild": f"/team/{slug}.jpg" if (ordner / "bilder" / f"{slug}.jpg").is_file()
+             else f"/team/{slug}.svg" if (ordner / "bilder" / f"{slug}.svg").is_file() else ""}
         d = defs.get(slug)
         if d:  # Server-Agent: was im Wissens-Repo als Definition steht, gilt
             a = WISSEN / "agenten" / slug
@@ -2274,21 +2307,148 @@ def team_profile(defs: dict) -> list:
     return profile
 
 
+def bild_pruefen(datei: Path, art: str) -> bytes | None:
+    """Nur echte Dateien (kein Symlink), klein, und nur Formate ohne aktive Inhalte."""
+    if not datei.is_file() or datei.is_symlink() or not symlink_frei(datei.parent):
+        return None
+    daten = datei.read_bytes()
+    if art == "jpg":
+        return daten if daten[:3] == b"\xff\xd8\xff" and len(daten) < 400_000 else None
+    if art == "png":
+        return daten if daten[:8] == b"\x89PNG\r\n\x1a\n" and len(daten) < 400_000 else None
+    if len(daten) < 200_000 and not re.search(rb"<script|<foreignobject|\son[a-z]+\s*=|javascript:|<image|href=\"http", daten, re.I):
+        return daten
+    return None
+
+
+def organigramm() -> dict:
+    """team/steckbriefe/organigramm.yaml: Spitze, Abteilungen (Reihenfolge, Icon, Raum, geplante Stellen), Team-Raum."""
+    try:
+        o = yaml.safe_load((WISSEN / "team" / "steckbriefe" / "organigramm.yaml").read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(o, dict):
+        return {}
+    def text(x):
+        return " ".join(str(x or "").split())[:200]
+    def personen(xs):
+        return [{"name": text(p.get("name")), "rolle": text(p.get("rolle"))} for p in (xs or []) if isinstance(p, dict) and p.get("name")]
+    def raum(x):
+        return str(x) if x and SLUG_OK.match(str(x)) else ""
+    erg = {"bereiche": []}
+    for key in ("gesamt", "spitze"):
+        t = o.get(key)
+        if isinstance(t, dict):
+            erg[key] = {"titel": text(t.get("titel")), "raum": raum(t.get("raum")), "text": text(t.get("text")),
+                        "personen": personen(t.get("personen"))}
+    for b in o.get("bereiche") or []:
+        if isinstance(b, dict) and SLUG_OK.match(str(b.get("id") or "")):
+            erg["bereiche"].append({"id": str(b["id"]), "titel": text(b.get("titel")), "icon": text(b.get("icon"))[:30],
+                                    "raum": raum(b.get("raum")), "geplant": personen(b.get("geplant"))})
+    return erg
+
+
 def team_profile_schreiben(defs: dict) -> int:
     """daten/leitstand/team.json und die Bilder unter daten/leitstand/team/ (nur lesen im Leitstand)."""
     profile = team_profile(defs)
     ziel = DATEN / "leitstand" / "team"
     ziel.mkdir(parents=True, exist_ok=True)
+    bilder = WISSEN / "team" / "steckbriefe" / "bilder"
     for p in profile:
-        quelle = WISSEN / "team" / "steckbriefe" / "bilder" / f"{p['slug']}.svg"
-        if p["bild"] and symlink_frei(quelle.parent) and not quelle.is_symlink():
-            daten = quelle.read_bytes()
-            if len(daten) < 200_000 and not re.search(rb"<script|<foreignobject|\son[a-z]+\s*=|javascript:|<image|href=\"http", daten, re.I):
-                sicher_schreiben(ziel / f"{p['slug']}.svg", daten)
-            else:
-                p["bild"] = ""
-    sicher_schreiben(DATEN / "leitstand" / "team.json", json.dumps({"agenten": profile}, ensure_ascii=False, indent=1))
+        art = "jpg" if p["foto"] else "svg"
+        daten = bild_pruefen(bilder / f"{p['slug']}.{art}", art) if p["bild"] else None
+        if daten:
+            sicher_schreiben(ziel / f"{p['slug']}.{art}", daten)
+        else:
+            p["bild"], p["foto"] = "", False
+    sicher_schreiben(DATEN / "leitstand" / "team.json",
+                     json.dumps({"agenten": profile, "organigramm": organigramm()}, ensure_ascii=False, indent=1))
     return len(profile)
+
+
+def raum_texte(defs: dict, rci: dict) -> dict:
+    """Thema, Beschreibung und Bild je Chat-Raum, aus Organigramm und Steckbriefen.
+    Abteilungsraeume bekommen ein Icon und ihre Agenten, der eigene Raum eines Agenten sein Foto."""
+    o = organigramm()
+    profile = {p["slug"]: p for p in team_profile(defs)}
+    bilder = WISSEN / "team" / "steckbriefe" / "bilder"
+    haupt = {}  # Raum -> Slug des Agenten, der dort ohne @ antwortet
+    for slug, d in defs.items():
+        haupt.setdefault(((rci.get("bots") or {}).get(slug) or {}).get("raum") or (d.get("rocketchat") or {}).get("raum") or slug, slug)
+    def voll(p):
+        return " ".join(x for x in (p["name"], p.get("nachname")) if x)
+    def ohne_at(raum):
+        s = haupt.get(raum)
+        return f" {profile[s]['name']} antwortet hier ohne @." if s in profile else ""
+    texte = {}
+    hinweis = "Alle Agenten sind KI, ihre Porträts sind KI-erzeugt. Profile im Leitstand unter Team."
+    for b in o.get("bereiche") or []:
+        if not b["raum"]:
+            continue
+        leute = [p for p in profile.values() if p.get("bereich") == b["id"]]
+        sein_raum = {v: k_ for k_, v in haupt.items()}
+        im_chat = [f"@{p['slug']} ({p['rolle']}" + ("" if sein_raum.get(p["slug"]) == b["raum"] else f", arbeitet in #{sein_raum.get(p['slug'])}") + ")"
+                   for p in leute if p["wo"] == "server"]
+        claude = [p["name"] for p in leute if p["wo"] != "server"]
+        teile = [b["titel"] + "."] + (["Im Chat: " + ", ".join(im_chat) + "."] if im_chat else []) \
+            + (["Noch in Claude: " + ", ".join(claude) + "."] if claude else []) \
+            + (["Geplant: " + ", ".join(f"{x['name']} ({x['rolle']})" for x in b["geplant"]) + "."] if b["geplant"] else [])
+        texte[b["raum"]] = {"thema": " ".join(teile) + ohne_at(b["raum"]),
+                            "beschreibung": f"Abteilung {b['titel']} im Organigramm: "
+                            + ", ".join(f"{voll(p)} ({p['rolle']})" for p in leute) + ". " + hinweis,
+                            "bild": bilder / f"raum-{b['id']}.png"}
+    for key, icon in (("spitze", "spitze"), ("gesamt", "alle")):
+        t = o.get(key) or {}
+        if not t.get("raum"):
+            continue
+        if key == "spitze":
+            thema = t["titel"] + ": " + ", ".join(x["name"] for x in t["personen"]) + "." + ohne_at(t["raum"])
+        else:
+            thema = t["titel"] + ". Agenten antworten hier nur, wenn du sie mit @Name ansprichst."
+        texte[t["raum"]] = {"thema": thema, "beschreibung": (t.get("text") or t["titel"] + ".") + " " + hinweis,
+                            "bild": bilder / f"raum-{icon}.png"}
+    for raum, slug in haupt.items():
+        if raum in texte or slug not in profile:
+            continue
+        p = profile[slug]
+        texte[raum] = {"thema": f"{voll(p)}, {p['rolle']}. Schreib einfach, {p['name']} antwortet hier ohne @.",
+                       "beschreibung": (p.get("identitaet") or f"Arbeitsraum von {p['name']}.")[:500] + " " + hinweis,
+                       "bild": bilder / f"{slug}.jpg"}
+    return texte
+
+
+def rc_auftritt(rc, defs: dict, rci: dict, texte: dict, z: dict) -> None:
+    """Fotos als Profilbilder der Agenten, Raum-Icons, Themen und Beschreibungen. Nur bei Aenderung (Pruefsumme im
+    Zustand), weil jede Aenderung im Raum eine Systemnachricht erzeugt."""
+    stand = z.setdefault("rc_auftritt", {})
+    bilder = WISSEN / "team" / "steckbriefe" / "bilder"
+    for slug in defs:
+        uid = ((rci.get("bots") or {}).get(slug) or {}).get("user_id")
+        daten = bild_pruefen(bilder / f"{slug}.jpg", "jpg")
+        if uid and daten:
+            h = hashlib.sha256(daten).hexdigest()[:16]
+            if stand.get(f"avatar:{slug}") != h and rc.avatar_setzen(uid, daten, f"{slug}.jpg", "image/jpeg"):
+                stand[f"avatar:{slug}"] = h
+    for raum, t in texte.items():
+        s, d = rc.api("GET", f"rooms.info?roomName={raum}")
+        if s != 200 or not d.get("success"):
+            continue
+        r = d["room"]
+        art = "groups" if r.get("t") == "p" else "channels"
+        if t["thema"] and (r.get("topic") or "") != t["thema"]:
+            rc.api("POST", f"{art}.setTopic", {"roomId": r["_id"], "topic": t["thema"]})
+        if t["beschreibung"] and (r.get("description") or "") != t["beschreibung"]:
+            rc.api("POST", f"{art}.setDescription", {"roomId": r["_id"], "description": t["beschreibung"]})
+        art_bild = "jpg" if t["bild"].suffix == ".jpg" else "png"
+        daten = bild_pruefen(t["bild"], art_bild)
+        if daten:
+            h = hashlib.sha256(daten).hexdigest()[:16]
+            if stand.get(f"raum:{raum}") != h:
+                mime = "image/jpeg" if art_bild == "jpg" else "image/png"
+                s2, d2 = rc.api("POST", "rooms.saveRoomSettings",
+                                {"rid": r["_id"], "roomAvatar": f"data:{mime};base64," + base64.b64encode(daten).decode()})
+                if s2 == 200 and d2.get("success"):
+                    stand[f"raum:{raum}"] = h
 
 
 def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:

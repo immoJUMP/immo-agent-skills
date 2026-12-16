@@ -95,6 +95,44 @@ class TeamProfileTest(unittest.TestCase):
         self.assertTrue((ziel / "team" / "anna.svg").is_file())
         self.assertFalse((ziel / "team" / "otto.svg").exists())
 
+    def test_foto_vor_zeichnung_und_falsches_foto(self):
+        s = self.d.WISSEN / "team" / "steckbriefe" / "bilder"
+        (s / "anna.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"x" * 100)
+        (s / "otto.jpg").write_bytes(b"<svg><script>alert(1)</script></svg>")  # Endung luegt
+        self.d.team_profile_schreiben(self.defs)
+        ziel = self.d.DATEN / "leitstand"
+        p = {x["slug"]: x for x in json.loads((ziel / "team.json").read_text())["agenten"]}
+        self.assertEqual((p["anna"]["bild"], p["anna"]["foto"]), ("/team/anna.jpg", True))
+        self.assertEqual((p["otto"]["bild"], p["otto"]["foto"]), ("", False))
+        self.assertTrue((ziel / "team" / "anna.jpg").is_file())
+        self.assertFalse((ziel / "team" / "otto.jpg").exists())
+
+    def test_organigramm_und_raumtexte(self):
+        s = self.d.WISSEN / "team" / "steckbriefe"
+        (s / "anna.yaml").write_text("nachname: Muster\nbereich: betrieb\n")
+        (s / "otto.yaml").write_text("nr: 1\nname: Otto\nrolle: Controlling\nbereich: geld\n")
+        (s / "organigramm.yaml").write_text(
+            "gesamt: {titel: Ganzes Team, raum: team}\n"
+            "spitze: {titel: Chefs, raum: chefs, personen: [{name: Eva Eins, rolle: Chefin}], text: Entscheidet.}\n"
+            "bereiche:\n  - {id: geld, titel: Geld, icon: euro, raum: geld, geplant: [{name: Ben Bau, rolle: Finanzen}]}\n"
+            "  - {id: betrieb, titel: Betrieb, icon: building, raum: betrieb}\n  - {id: Boese/../x, titel: X}\n"
+            "  - {id: kaputt, titel: K, raum: '../etc'}\n")
+        o = self.d.organigramm()
+        self.assertEqual([b["id"] for b in o["bereiche"]], ["geld", "betrieb", "kaputt"])
+        self.assertEqual(o["bereiche"][2]["raum"], "")  # ungueltiger Raumname wird verworfen
+        self.d.team_profile_schreiben(self.defs)
+        tj = json.loads((self.d.DATEN / "leitstand" / "team.json").read_text())
+        self.assertEqual(tj["organigramm"]["spitze"]["personen"][0]["name"], "Eva Eins")
+        t = self.d.raum_texte(self.defs, {"bots": {"anna": {"raum": "verwaltung"}}})
+        self.assertEqual(t["geld"]["thema"], "Geld. Noch in Claude: Otto. Geplant: Ben Bau (Finanzen).")
+        self.assertEqual(t["betrieb"]["thema"], "Betrieb. Im Chat: @anna (Mieterservice, arbeitet in #verwaltung).")
+        self.assertEqual(t["chefs"]["thema"], "Chefs: Eva Eins.")
+        self.assertTrue(t["verwaltung"]["thema"].startswith("Anna Muster, Mieterservice. Schreib einfach, Anna antwortet hier ohne @."))
+        self.assertEqual(t["verwaltung"]["bild"].name, "anna.jpg")
+        self.assertEqual(t["geld"]["bild"].name, "raum-geld.png")
+        self.assertIn("KI", t["team"]["beschreibung"])
+        self.assertNotIn("kaputt", [r for r in t if not r])
+
 
 class LeitstandTeamUndAppTest(unittest.TestCase):
     def setUp(self):
@@ -128,6 +166,10 @@ class LeitstandTeamUndAppTest(unittest.TestCase):
         self.assertEqual((code, json.loads(body)["agenten"][0]["slug"]), (200, "anna"))
         code, kopf, body = self.get("/team/anna.svg")
         self.assertEqual((code, kopf["Content-Type"]), (200, "image/svg+xml"))
+        (self.daten / "team" / "anna.jpg").write_bytes(b"\xff\xd8\xff\xe0jpg")
+        c2, k2, b2 = self.get("/team/anna.jpg")
+        self.assertEqual((c2, k2["Content-Type"], b2), (200, "image/jpeg", b"\xff\xd8\xff\xe0jpg"))
+        self.assertEqual(self.get("/team/anna.png")[0], 404)
         self.assertIn("default-src 'none'", kopf["Content-Security-Policy"])
         for boese in ("/team/../konfig.json", "/team/anna.svg.json", "/team/Anna.svg", "/team/x%2F..%2Fkonfig.svg"):
             self.assertNotEqual(self.get(boese)[0], 200, boese)
