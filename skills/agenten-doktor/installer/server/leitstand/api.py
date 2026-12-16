@@ -28,9 +28,11 @@ Sicherheit:
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
+import secrets
 import socket
 import threading
 import time
@@ -49,6 +51,11 @@ TAGE = int(os.environ.get("LEITSTAND_TAGE", "14"))
 # Entscheidungen (POST) nur von diesem Rechner im Docker-Netz (Caddy). Andere Dienste im Netz "web", etwa der
 # Konnektor fuer Claude, duerfen nur lesen. Leer = keine Pruefung (Tests).
 NUR_VON = os.environ.get("LEITSTAND_NUR_VON", "").strip()
+# Entscheidungen ueber Claude: nur vom Konnektor-Container und mit dem Schluessel, den der Leitstand selbst anlegt
+# (daten/leitstand/konnektor-schluessel; der Konnektor liest daten/leitstand nur). Der Klickweg bleibt unveraendert.
+KONNEKTOR_VON = os.environ.get("LEITSTAND_KONNEKTOR_VON", "konnektor").strip()
+KONNEKTOR_SCHLUESSEL = "konnektor-schluessel"
+KONNEKTOR_ARTEN = ("nahaus-freigaben", "kalender-freigaben", "browser-freigaben", "entwuerfe")
 CACHE_SEK = 20
 FREIGABE_ID = re.compile(r"^N-[0-9a-f]{10}$")
 KALENDER_ID = re.compile(r"^K-[0-9a-f]{10}$")
@@ -585,6 +592,60 @@ def personen() -> dict:
     return {"konten": konten, "benutzer": benutzer}
 
 
+def konnektor_schluessel() -> str:
+    """Schluessel fuer Entscheidungen ueber den Konnektor; beim ersten Aufruf angelegt (nur Besitzer darf lesen)."""
+    pfad = DATEN / KONNEKTOR_SCHLUESSEL
+    try:
+        wert = pfad.read_text(encoding="utf-8").strip()
+        if len(wert) >= 32:
+            return wert
+    except OSError:
+        pass
+    try:
+        DATEN.mkdir(parents=True, exist_ok=True)
+        tmp = pfad.with_name("." + pfad.name + ".neu")
+        tmp.write_text(secrets.token_urlsafe(32), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, pfad)
+        return pfad.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def von_konnektor(adresse: str) -> bool:
+    if not KONNEKTOR_VON:
+        return False
+    try:
+        return adresse in {a[4][0] for a in socket.getaddrinfo(KONNEKTOR_VON, None)}
+    except OSError:
+        return False
+
+
+def darf_ueber_claude(person: str, art: str) -> bool:
+    """Freigabe ueber Claude: "konnektor_freigaben": true UND Freigaberecht fuer diese Kartenart
+    (Inhaber, "freigeben": true oder "freigeben": [Kartenarten]). Ein Listenrecht gilt nur hier, nicht fuer den Klickweg."""
+    b = personen()["benutzer"].get(person or "", {})
+    if not person or b.get("konnektor_freigaben") is not True:
+        return False
+    f = b.get("freigeben")
+    return person == INHABER or f is True or (isinstance(f, list) and art in f)
+
+
+def konnektor_entscheidung(d: dict) -> tuple[int, dict]:
+    """Entscheidung, die die Person im Formular des Konnektors getroffen hat. Gebucht wird ueber dieselben Funktionen
+    wie der Klick im Leitstand; "von" vermerkt den Weg."""
+    art, person = d.get("art"), str(d.get("person") or "")
+    if art not in KONNEKTOR_ARTEN or not re.fullmatch(r"[a-z0-9_.-]{1,40}", person):
+        return 400, {"fehler": "ungueltige Entscheidung"}
+    if not darf_ueber_claude(person, art):
+        return 403, {"fehler": "Diese Person darf diese Kartenart nicht über Claude freigeben."}
+    von = f"{person} über Claude"
+    daten = {k: d.get(k) for k in ("id", "pruefsumme", "entscheidung")}
+    if art == "entwuerfe":
+        return entwurf_entscheiden(von, daten)
+    return nahaus_entscheiden(von, daten, art)
+
+
 def darf_freigeben(benutzer: str) -> bool:
     return bool(benutzer) and (benutzer == INHABER or personen()["benutzer"].get(benutzer, {}).get("freigeben") is True)
 
@@ -687,6 +748,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pfad = urllib.parse.urlsplit(self.path).path
+        if pfad == "/api/konnektor-entscheidung":
+            schluessel = konnektor_schluessel()
+            if not von_konnektor(self.client_address[0]) or len(schluessel) < 32 or not hmac.compare_digest(
+                    (self.headers.get("X-Konnektor-Schluessel") or "").encode(), schluessel.encode()):
+                return self.senden(403, {"fehler": "Entscheidungen nur ueber den Leitstand."})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                d = json.loads(self.rfile.read(min(n, 20000)) or b"{}")
+            except ValueError:
+                return self.senden(400, {"fehler": "kein JSON"})
+            code, antwort = konnektor_entscheidung(d if isinstance(d, dict) else {})
+            lage(frisch=True)
+            return self.senden(code, antwort)
         if pfad not in ("/api/antwort", "/api/nahaus", "/api/entwurf", "/api/kalender", "/api/browser", "/api/wichtig"):
             return self.senden(404, {"fehler": "unbekannt"})
         if not von_caddy(self.client_address[0]):
@@ -741,4 +815,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    konnektor_schluessel()
     ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()

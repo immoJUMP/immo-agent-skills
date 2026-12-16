@@ -26,6 +26,7 @@ BASIS = "https://leitstand.example.org"
 class Attrappe(BaseHTTPRequestHandler):
     """Team-Chat (/api/v1/...) und Leitstand (/api/lage) in einem."""
     posts: list = []
+    entscheidungen: list = []
     mitglieder = {"r-mila": {"u-chef", "u-kollege"}, "r-kai": {"u-chef"}}
     threads: dict = {}
 
@@ -61,6 +62,9 @@ class Attrappe(BaseHTTPRequestHandler):
 
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/api/konnektor-entscheidung":
+            Attrappe.entscheidungen.append({"schluessel": self.headers.get("X-Konnektor-Schluessel"), **d})
+            return self.antwort(200, {"ok": True})
         if self.path == "/api/v1/chat.postMessage":
             uid = self.nutzer()
             if not uid:
@@ -272,7 +276,7 @@ class KonnektorTest(unittest.TestCase):
                                kopf={"Authorization": f"Bearer {t['access_token']}"})
         self.assertEqual(s, 202)
         namen = {w["name"] for w in self.mcp(t["access_token"], "tools/list")[2]["result"]["tools"]}
-        self.assertEqual(namen, {"team_lage", "freigaben_offen", "auftrag_geben", "auftrag_status", "auftrag_abwarten"})
+        self.assertEqual(namen, {"team_lage", "freigaben_offen", "auftrag_geben", "auftrag_status", "auftrag_abwarten", "auftrag_antworten"})
         self.assertFalse(namen & {"freigeben", "ablehnen", "senden"})
         self.assertEqual(self.mcp(t["access_token"], "gibtsnicht")[2]["error"]["code"], -32601)
 
@@ -347,7 +351,7 @@ class KonnektorTest(unittest.TestCase):
                            "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
                            "io.modelcontextprotocol/clientCapabilities": faehig or {}}
         name = {"tools/call": params.get("name"), "resources/read": params.get("uri"), "tasks/get": params.get("taskId"),
-                "tasks/cancel": params.get("taskId")}.get(methode)
+                "tasks/update": params.get("taskId"), "tasks/cancel": params.get("taskId")}.get(methode)
         k = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream",
              "MCP-Protocol-Version": version, "Mcp-Method": methode, **({"Mcp-Name": name} if name else {}), **(kopf or {})}
         s, h, b = self.anfrage("POST", "/mcp", {"jsonrpc": "2.0", "id": rid, "method": methode, "params": params}, kopf=k)
@@ -448,6 +452,181 @@ class KonnektorTest(unittest.TestCase):
         _, d = self.modern(t["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
         self.assertEqual(d["result"]["status"], "cancelled")
 
+    # ---- Freigabe im Chat: nur als Formular fuer die Person, nur Karten aus dem eigenen Auftrag
+    def _freigabe_aufbau(self, freigeben=("kalender-freigaben",), konnektor_freigaben=True, karte_agent="mila"):
+        """Kollege gibt Mila einen Auftrag; Mila legt Karte K-... vor und nennt sie im Thread."""
+        import time as _t
+        lst = self.tmp / "leitstand"
+        b = json.loads((lst / "benutzer.json").read_text())
+        self._benutzer_vorher = json.dumps(b)
+        b["benutzer"]["kollege"].update({"freigeben": list(freigeben) if isinstance(freigeben, tuple) else freigeben,
+                                        "konnektor_freigaben": konnektor_freigaben})
+        (lst / "benutzer.json").write_text(json.dumps(b))
+        (lst / "konnektor-schluessel").write_text("s" * 40)
+        (lst / "kalender-freigaben" / "offen").mkdir(parents=True, exist_ok=True)
+        self.summe = hashlib.sha256(b"karte").hexdigest()
+        (lst / "kalender-freigaben" / "offen" / "K-00000000aa.json").write_text(json.dumps({
+            "id": "K-00000000aa", "agent": karte_agent, "werkzeug": "kalender-termin-anlegen",
+            "argumente": {"titel": "Handwerker Heizung", "beginn": "2026-12-18T09:00"}, "pruefsumme": self.summe,
+            "zeit": _t.time() + 5}))
+        _, t = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        self.tok = t["access_token"]
+        text, _ = self.werkzeug(self.tok, "auftrag_geben", {"agent": "Mila", "auftrag": "Termin mit dem Handwerker"})
+        self.mid = text.split("Auftrags-ID: ")[1].split()[0]
+        Attrappe.threads[self.mid] = [{"u": {"_id": "u-mila", "name": "Mila"}, "ts": "2026-12-16T09:00:00.000Z",
+                                       "msg": "Ich habe den Termin als Freigabe K-00000000aa vorgelegt."}]
+        Attrappe.entscheidungen.clear()
+
+    def _freigabe_abbau(self):
+        lst = self.tmp / "leitstand"
+        (lst / "benutzer.json").write_text(self._benutzer_vorher)
+        (lst / "kalender-freigaben" / "offen" / "K-00000000aa.json").unlink(missing_ok=True)
+        (self.tmp / "daten" / "freigaben_nicht_hier.json").unlink(missing_ok=True)
+
+    def _abwarten(self, faehig, eingaben=None, rid=1):
+        p = {"name": "auftrag_abwarten", "arguments": {"auftrag_id": self.mid, "sekunden": 1}}
+        if eingaben is not None:
+            p["inputResponses"] = eingaben
+        return self.modern(self.tok, "tools/call", p, faehig=faehig, rid=rid)[1]
+
+    def test_kein_werkzeug_gibt_frei(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        for w in self.modern(t["access_token"], "tools/list")[1]["result"]["tools"]:
+            felder = set(w["inputSchema"].get("properties", {}))
+            self.assertFalse(felder & {"entscheidung", "freigeben", "pruefsumme", "karte"}, w["name"])
+            self.assertNotIn("freigeb", w["name"])
+
+    def test_freigabe_formular_im_wortlaut_und_buchung(self):
+        self._freigabe_aufbau()
+        try:
+            formular = {"elicitation": {"form": {}}, "extensions": {"io.modelcontextprotocol/tasks": {}}}
+            d = self._abwarten(formular)
+            r = d["result"]
+            self.assertEqual(r["resultType"], "input_required", d)
+            (sch, frage), = r["inputRequests"].items()
+            self.assertEqual(sch, f"freigabe.kalender-freigaben.K-00000000aa.{self.summe[:16]}")
+            p = frage["params"]
+            self.assertEqual(p["mode"], "form")
+            # Text kommt aus der Karte: Werkzeug und Argumente im Wortlaut
+            self.assertIn("kalender-termin-anlegen", p["message"])
+            self.assertIn('"titel": "Handwerker Heizung"', p["message"])
+            self.assertIn("über Claude", p["message"])
+            wahl = p["requestedSchema"]["properties"]["entscheidung"]
+            self.assertEqual([x["const"] for x in wahl["oneOf"]], ["ja", "nein"])
+            self.assertNotIn("default", wahl, "nichts vorausgewaehlt")
+            self.assertEqual(Attrappe.entscheidungen, [], "vor der Antwort der Person wird nichts gebucht")
+            # Person waehlt Ja: Buchung beim Leitstand mit Schluessel, Pruefsumme und Person
+            d = self._abwarten(formular, {sch: {"action": "accept", "content": {"entscheidung": "ja"}}}, rid=2)
+            self.assertFalse(d["result"]["isError"], d)
+            self.assertIn("freigegeben", d["result"]["content"][0]["text"])
+            self.assertEqual(Attrappe.entscheidungen, [{"schluessel": "s" * 40, "art": "kalender-freigaben",
+                                                        "id": "K-00000000aa", "pruefsumme": self.summe,
+                                                        "entscheidung": "ja", "person": "kollege"}])
+        finally:
+            self._freigabe_abbau()
+
+    def test_freigabe_alte_antwort_nach_aenderung(self):
+        self._freigabe_aufbau()
+        try:
+            formular = {"elicitation": {"form": {}}}
+            alt = f"freigabe.kalender-freigaben.K-00000000aa.{self.summe[:16]}"
+            pfad = self.tmp / "leitstand" / "kalender-freigaben" / "offen" / "K-00000000aa.json"
+            k = json.loads(pfad.read_text())
+            k["pruefsumme"] = hashlib.sha256(b"geaendert").hexdigest()
+            pfad.write_text(json.dumps(k))
+            d = self._abwarten(formular, {alt: {"action": "accept", "content": {"entscheidung": "ja"}}})
+            self.assertIn("Nichts verbucht", d["result"]["content"][0]["text"])
+            self.assertEqual(Attrappe.entscheidungen, [])
+            # fremde Antwortschluessel werden abgewiesen
+            d = self._abwarten(formular, {"auftrag_angaben": {"action": "accept"}}, rid=2)
+            self.assertEqual(d["error"]["code"], -32602)
+        finally:
+            self._freigabe_abbau()
+
+    def test_freigabe_nur_eigene_karte_und_mit_recht(self):
+        formular = {"elicitation": {"form": {}}}
+        faelle = [
+            ("ohne konnektor_freigaben", {"konnektor_freigaben": False}),
+            ("Recht nur fuer andere Kartenart", {"freigeben": ("nahaus-freigaben",)}),
+            ("Karte eines anderen Agenten", {"karte_agent": "kai"}),
+        ]
+        for name, kw in faelle:
+            with self.subTest(name):
+                self._freigabe_aufbau(**kw)
+                try:
+                    d = self._abwarten(formular)
+                    self.assertNotEqual(d["result"]["resultType"], "input_required", name)
+                    self.assertEqual(Attrappe.entscheidungen, [])
+                finally:
+                    self._freigabe_abbau()
+        # Karte nicht im Thread genannt: kein Formular
+        self._freigabe_aufbau()
+        try:
+            Attrappe.threads[self.mid] = [{"u": {"_id": "u-mila"}, "msg": "Ich kümmere mich.", "ts": "2026-12-16T09:00:00.000Z"}]
+            d = self._abwarten(formular)
+            self.assertNotEqual(d["result"]["resultType"], "input_required")
+            # ein Mensch nennt die ID: zaehlt nicht
+            Attrappe.threads[self.mid] = [{"u": {"_id": "u-chef"}, "msg": "K-00000000aa", "ts": "2026-12-16T09:00:00.000Z"}]
+            d = self._abwarten(formular, rid=2)
+            self.assertNotEqual(d["result"]["resultType"], "input_required")
+        finally:
+            self._freigabe_abbau()
+
+    def test_freigabe_rueckfall_link_und_nicht_hier(self):
+        self._freigabe_aufbau()
+        try:
+            # Client ohne Formular, aber mit URL-Modus: Link direkt auf die Karte
+            d = self._abwarten({"elicitation": {"url": {}}})
+            (sch, frage), = d["result"]["inputRequests"].items()
+            self.assertEqual(frage["params"]["mode"], "url")
+            self.assertTrue(frage["params"]["url"].startswith(BASIS + "/?karte=K-00000000aa"))
+            # ohne jede Elicitation: Text mit Link, kein Formular
+            d = self._abwarten({}, rid=2)
+            self.assertIn(BASIS + "/?karte=K-00000000aa", d["result"]["content"][0]["text"])
+            # Formular abgelehnt: nichts gebucht, danach kein erneutes Formular
+            formular = {"elicitation": {"form": {}}}
+            d = self._abwarten(formular, {sch: {"action": "decline"}}, rid=3)
+            self.assertIn("nicht hier entschieden", d["result"]["content"][0]["text"])
+            self.assertEqual(Attrappe.entscheidungen, [])
+            d = self._abwarten(formular, rid=4)
+            self.assertNotEqual(d["result"]["resultType"], "input_required")
+        finally:
+            self._freigabe_abbau()
+
+    def test_task_endet_bei_freigabe_aus_auftrag(self):
+        self._freigabe_aufbau()
+        try:
+            tasks = {"extensions": {"io.modelcontextprotocol/tasks": {}}}
+            d = self._abwarten(tasks)  # ohne Formular-Faehigkeit gibt es einen Link statt Task
+            self.assertIn("?karte=K-00000000aa", json.dumps(d))
+            s = self.k.task_stand(self.k.person_info("kollege"), "auftrag-" + self.mid)
+            self.assertEqual(s["status"], "completed")
+            self.assertIn("auftrag_abwarten", s["result"]["content"][0]["text"])
+            self.assertIn("Du selbst entscheidest nichts", s["result"]["content"][0]["text"])
+        finally:
+            self._freigabe_abbau()
+
+    def test_antwort_im_thread(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Rückfrage-Test"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila"}, "msg": "Welches Haus?", "ts": "2026-12-16T09:00:00.000Z"}]
+        p = self.k.person_info("chef")
+        a = self.k.eigener_auftrag(p, mid)
+        self.assertTrue(self.k.auftrag_stand(p, a)["geantwortet"])
+        text, fehler = self.werkzeug(t["access_token"], "auftrag_antworten", {"auftrag_id": mid, "antwort": "Haus 3"})
+        self.assertFalse(fehler, text)
+        post = Attrappe.posts[-1]
+        self.assertEqual((post["roomId"], post["tmid"]), ("r-mila", mid))
+        self.assertTrue(post["text"].startswith("@mila Haus 3"))
+        # Nach der Antwort der Person zaehlt erst eine neue Antwort des Agenten
+        Attrappe.threads[mid].append({"u": {"_id": "u-chef"}, "msg": "Haus 3", "ts": "2026-12-16T09:01:00.000Z"})
+        self.assertFalse(self.k.auftrag_stand(p, a)["geantwortet"])
+        # fremder Auftrag geht nicht
+        _, t2 = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+        text, fehler = self.werkzeug(t2["access_token"], "auftrag_antworten", {"auftrag_id": mid, "antwort": "x"})
+        self.assertTrue(fehler)
+
     def test_agent_nur_fuer_inhaber(self):
         datei = self.tmp / "leitstand" / "konfig.json"
         vorher = datei.read_text()
@@ -494,7 +673,7 @@ class KonnektorTest(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: agenten-team\n"))
         self.assertIn('description: "' + eintrag["frontmatter"]["description"] + '"', text)
         self.assertIn("| Mila |", text)
-        self.assertIn("nur im Leitstand", text)
+        self.assertIn("Es gibt kein Werkzeug, mit dem du freigibst", text)
         _, d = self.modern(t["access_token"], "skills/get", {"uri": eintrag["uri"]})
         self.assertEqual(d["result"]["skill"], eintrag)
 
