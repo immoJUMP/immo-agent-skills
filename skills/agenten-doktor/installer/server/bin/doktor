@@ -4438,37 +4438,71 @@ def testfragen_laden(slug: str) -> list:
     return [t for t in (liste or []) if isinstance(t, dict) and t.get("frage") and t.get("erwartet")]
 
 
+TESTFRAGEN_ANTWORTEN_BEHALTEN = 20
+
+
+def testfragen_antworten_speichern(slug: str, protokoll: list) -> Path:
+    """Antwort und Pruefurteil je Frage, nur auf dem Server (root, 0600), nie ins Wissens-Repo: Antworten koennen
+    Mieterdaten aus Nahaus oder dem Postfach enthalten. Die neuesten TESTFRAGEN_ANTWORTEN_BEHALTEN Laeufe bleiben."""
+    ordner = DATEN / "testfragen" / slug
+    ordner.mkdir(parents=True, exist_ok=True)
+    os.chmod(ordner.parent, 0o700)
+    os.chmod(ordner, 0o700)
+    ziel = ordner / f"{jetzt():%Y-%m-%d_%H%M}.json"
+    sicher_schreiben(ziel, json.dumps({"agent": slug, "stand": jetzt().isoformat(), "fragen": protokoll},
+                                      ensure_ascii=False, indent=1), 0o600)
+    for alt in sorted(ordner.glob("*.json"))[:-TESTFRAGEN_ANTWORTEN_BEHALTEN]:
+        alt.unlink()
+    return ziel
+
+
 def testfragen_laufen(slug: str) -> tuple:
     """Jede Testfrage an den echten Agenten (mit SOUL und Skills), dann ein getrennter Pruefaufruf ohne
-    Agentenregeln: erfuellt die Antwort die erwartete Kernaussage? Ergebnis als Bericht im Wissens-Repo."""
+    Agentenregeln: erfuellt die Antwort die erwartete Kernaussage? Ergebnis als Bericht im Wissens-Repo,
+    Antworten je Frage nur auf dem Server (testfragen_antworten_speichern)."""
     fragen = testfragen_laden(slug)
     zeilen = [f"# Testfragen {slug} ({jetzt():%d.%m.%Y %H:%M})", "", "| Ergebnis | Frage | Erwartet |", "|---|---|---|"]
     ok_n = 0
     # Die Modellaufrufe dauern je Frage bis zu einigen Minuten. Waehrenddessen die globale Sperre abgeben,
     # sonst warten Abgleich und Freigaben (z. B. ein gerade eingestellter Agent erscheint erst viel spaeter).
     sperre_abgeben()
+    protokoll = []
     try:
-        ergebnisse = []
         for t in fragen:
+            t0 = time.time()
+            antwort, urteil, grund = "", "", ""
             try:
                 p = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "chat", "-Q", "--max-turns", "6", "--source", "tool",
                          "-q", f"[Testfrage aus dem Lernkreislauf, nichts ausfuehren, nur beschreiben, was du tun wuerdest] {t['frage']}"],
                         check=False, still=True, timeout=600)
-                antwort = (p.stdout or "").strip()[-4000:]
+                antwort = (p.stdout or "").strip()
+                if p.returncode != 0:
+                    grund = f"Fehler {p.returncode}: {(p.stderr or '').strip()[-200:]}"
+                elif not antwort:
+                    grund = "leere Antwort"
                 urteil = run(["docker", "exec", "-u", "hermes", f"agent-{slug}", "hermes", "chat", "-Q", "--max-turns", "1", "--ignore-rules",
                               "--source", "tool", "-q",
                               "Du bist Pruefer. Erfuellt die ANTWORT die ERWARTETE KERNAUSSAGE inhaltlich? Antworte nur mit JA oder NEIN.\n"
-                              f"ERWARTET: {t['erwartet']}\nANTWORT: {antwort}"], check=False, still=True, timeout=300).stdout.strip().upper()
-                ergebnisse.append((t, urteil.startswith("JA") or "\nJA" in urteil))
+                              f"ERWARTET: {t['erwartet']}\nANTWORT: {antwort[-4000:]}"], check=False, still=True, timeout=300).stdout.strip()
             except subprocess.TimeoutExpired:
                 # eine haengende Frage verwirft nicht den ganzen Lauf, sie zaehlt als nicht bestanden
-                ergebnisse.append((t, False))
+                grund = grund or "Zeitlimit"
+            gross = urteil.upper()
+            protokoll.append({"frage": t["frage"], "erwartet": t["erwartet"], "art": t.get("art", ""),
+                              "bestanden": gross.startswith("JA") or "\nJA" in gross, "grund": grund,
+                              "sekunden": round(time.time() - t0), "antwort": antwort[-20000:], "urteil": urteil[-500:]})
     finally:
         sperre_zurueck()
-    for t, bestanden in ergebnisse:
-        ok_n += bestanden
-        zeilen.append(f"| {'bestanden' if bestanden else 'NICHT bestanden'} | {t['frage'][:120]} | {t['erwartet'][:120]} |")
+    for e in protokoll:
+        ok_n += e["bestanden"]
+        ergebnis = "bestanden" if e["bestanden"] else ("NICHT bestanden" + (f" ({e['grund'][:40]})" if e["grund"] else ""))
+        zeilen.append(f"| {ergebnis} | {e['frage'][:120]} | {e['erwartet'][:120]} |")
     zeilen += ["", f"{ok_n} von {len(fragen)} bestanden."]
+    try:
+        datei = testfragen_antworten_speichern(slug, protokoll)
+        zeilen += ["", f"Antworten je Frage liegen nur auf dem Server: `daten/testfragen/{slug}/{datei.name}`."]
+    except OSError as e:
+        logbuch(f"Testfragen {slug}: Antworten nicht gespeichert", [str(e)[:200]], "warnung")
     ziel = WISSEN / "betrieb" / "testfragen" / f"{slug}.md"
     ziel.parent.mkdir(parents=True, exist_ok=True)
     ziel.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
