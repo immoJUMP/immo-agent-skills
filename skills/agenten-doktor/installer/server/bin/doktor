@@ -1650,7 +1650,28 @@ def _telegram_senden(chat: str, text: str, wer: str) -> None:
         raise Fehler(f"Telegram ist nicht eingerichtet (Bot-Token oder {wer} fehlt).")
     s, d = http_json("POST", f"https://api.telegram.org/bot{token}/sendMessage", {"chat_id": int(chat), "text": text})
     if s != 200 or not d.get("ok"):
-        raise Fehler(f"Telegram-Nachricht nicht zugestellt ({s}).")
+        grund = str(d.get("description") or "")[:120]
+        raise Fehler(f"Telegram-Nachricht nicht zugestellt ({s}{': ' + grund if grund else ''}).")
+
+
+def technik_ziel_pruefen() -> tuple:
+    """(Ampel, Text): Kann der Doktor-Bot den Technik-Chat (oder ersatzweise die Meldegruppe) erreichen?
+    Ohne das kommt keine Stoerungsmeldung an (Vorfall 16.12.: 19 Stunden rot, Meldung scheiterte an 'chat not found')."""
+    k, g = konfig(), geheim()
+    token = g.get("DOKTOR_TELEGRAM_BOT_TOKEN") or g.get("TELEGRAM_BOT_TOKEN")
+    chat = k.get("TECHNIK_TELEGRAM_CHAT", "").strip() or k.get("MELDE_TELEGRAM_CHAT", "").strip() \
+        or k.get("EIGENTUEMER_TELEGRAM_ID", "").strip()
+    if not token or not chat or chat == "0":
+        return GELB, "Telegram nicht eingerichtet: Stoerungen werden nur ins Logbuch geschrieben"
+    try:
+        s, d = http_json("POST", f"https://api.telegram.org/bot{token}/getChat", {"chat_id": int(chat)}, timeout=10)
+    except Exception as e:  # noqa: BLE001  keine URL ausgeben, sie enthaelt das Bot-Token
+        return GELB, f"Telegram nicht erreichbar ({type(e).__name__})"
+    if s == 200 and d.get("ok"):
+        return GRUEN, "Stoerungsmeldungen erreichen " + ("den Technik-Chat" if k.get("TECHNIK_TELEGRAM_CHAT", "").strip()
+                                                         else "die Meldegruppe")
+    return GELB, (f"Stoerungsmeldungen kommen nicht an ({str(d.get('description') or s)[:80]}). "
+                  "Im Technik-Chat einmal /start an den Doktor-Bot schicken oder TECHNIK_TELEGRAM_CHAT pruefen.")
 
 
 def telegram_an_eigentuemer(text: str) -> None:
@@ -4012,6 +4033,8 @@ def pruefungen(mit_modell: bool) -> list:
                             + (f", {g_['freigaben_offen']} Auftrag/Auftraege offen" if g_.get("freigaben_offen") else "")))
         except Exception as e:  # noqa: BLE001
             erg.append((ROT, "Browser-Wache", str(e)[:120]))
+    ampel, text = technik_ziel_pruefen()
+    erg.append((ampel, "Stoerungsmeldung", text))
     # WebDAV schreiben und lesen
     try:
         ip = container_ip("agenten-dateien-1")
@@ -4178,11 +4201,27 @@ def stoerung_melden(k: dict, defs: dict, erg: list) -> None:
     try:
         telegram_technik(text)
         logbuch("Stoerung an den Eigentuemer gemeldet", [f"rot seit {st.get('seit', '?')}: {', '.join(rot)}"], "reparatur")
-    except Exception as e:  # nie die Selbstreparatur abbrechen, nur protokollieren
-        logbuch("Stoerungsmeldung an den Eigentuemer nicht zugestellt", [str(e)[:200]], "reparatur")
-    st["gemeldet"] = True
+        st["gemeldet"] = True
+        st.pop("zustellfehler", None)
+    except Exception as e:  # nie die Selbstreparatur abbrechen. Nicht als gemeldet merken: naechster Lauf versucht es neu.
+        st["zustellversuche"] = int(st.get("zustellversuche") or 0) + 1
+        if st.get("zustellfehler") != str(e)[:200]:  # Logbuch nur beim ersten Mal bzw. bei neuem Grund
+            logbuch("Stoerungsmeldung an den Eigentuemer nicht zugestellt", [str(e)[:200],
+                    "Wird bei jedem Reparaturlauf erneut versucht, bis sie ankommt."], "reparatur")
+        st["zustellfehler"] = str(e)[:200]
     z["stoerung"] = st
     zustand_speichern(z)
+
+
+def browser_auftrag_laeuft() -> bool:
+    """Ist ein freigegebener Browser-Auftrag gerade in Arbeit (erledigt/B-*.json mit stand in-arbeit)?"""
+    for f in (DATEN / "leitstand" / "browser-freigaben" / "erledigt").glob("B-*.json"):
+        try:
+            if json.loads(f.read_text(encoding="utf-8")).get("stand") == "in-arbeit":
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def cmd_reparieren(a):
@@ -4224,6 +4263,14 @@ def cmd_reparieren(a):
                 massnahmen.append(f"{slug}: Rocket.Chat-Zugangstoken war ungueltig, neu ausgestellt")
         if n.endswith("Protokoll seit Start") and "Conflict: terminated by other getUpdates" in d:
             massnahmen.append(f"{n.split(':')[0]}: Telegram-Bot laeuft doppelt. Pruefen, ob ein anderer Server denselben Bot nutzt (nicht automatisch reparierbar).")
+    # 3b. Browser-Wache haengt (Vorfall 16.12.): neu starten, aber nie mitten in einem freigegebenen Auftrag
+    for s, n, d in erg:
+        if n == "Browser-Wache" and s == ROT and "antwortet nicht rechtzeitig" in d:
+            if browser_auftrag_laeuft():
+                massnahmen.append("Browser-Wache haengt, laeuft aber gerade ein Auftrag: kein Neustart")
+            else:
+                run(["docker", "restart", "agenten-browser-1"], check=False, timeout=120)
+                massnahmen.append("Browser-Wache hing, neu gestartet")
     # 4. Platte voll
     if any(n == "Festplatte" and s != GRUEN for s, n, _ in erg):
         run(["docker", "system", "prune", "-af", "--filter", "until=168h"], check=False)
