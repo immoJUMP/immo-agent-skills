@@ -48,19 +48,29 @@ class StoerungsmeldungTest(unittest.TestCase):
     def test_pruefpunkt_meldeweg(self):
         self.d.KONFIG.write_text("TECHNIK_TELEGRAM_CHAT=42\nMELDE_TELEGRAM_CHAT=-100\n")
         self.d.geheim = lambda: {"DOKTOR_TELEGRAM_BOT_TOKEN": "t"}
-        antworten = []
-        self.d.http_json = lambda *a, **k: antworten.pop(0)
-        antworten.append((200, {"ok": True, "result": {"type": "private"}}))
-        self.assertEqual(self.d.technik_ziel_pruefen(), (self.d.GRUEN, "Stoerungsmeldungen erreichen den Technik-Chat"))
-        antworten.append((400, {"ok": False, "description": "Bad Request: chat not found"}))
+        antworten, gefragt = [], []
+
+        def api(methode, url, daten=None, **k):
+            gefragt.append((url.rsplit("/", 1)[1], daten["chat_id"]))
+            return antworten.pop(0)
+        self.d.http_json = api
+        # Bot darf nicht schreiben (Betreuer hat ihn nie gestartet): gelb, mit Hinweis
+        antworten.append((400, {"ok": False, "description": "Bad Request: PEER_ID_INVALID"}))
         ampel, text = self.d.technik_ziel_pruefen()
         self.assertEqual(ampel, self.d.GELB)
-        self.assertIn("chat not found", text)
+        self.assertIn("PEER_ID_INVALID", text)
         self.assertIn("/start", text)
+        self.assertEqual(gefragt, [("sendChatAction", 42)])   # nur der Chat, an den Stoerungen gehen
+        # darf schreiben: gruen, und 24 Stunden lang ohne erneute Anfrage
+        antworten.append((200, {"ok": True}))
+        self.assertEqual(self.d.technik_ziel_pruefen(), (self.d.GRUEN, "Stoerungsmeldungen erreichen den Technik-Chat"))
+        self.assertEqual(self.d.technik_ziel_pruefen()[0], self.d.GRUEN)
+        self.assertEqual(len(gefragt), 2)
 
         def kaputt(*a, **k):
-            raise OSError("https://api.telegram.org/botGEHEIM/getChat")
+            raise OSError("https://api.telegram.org/botGEHEIM/sendChatAction")
         self.d.http_json = kaputt
+        self.d.KONFIG.write_text("TECHNIK_TELEGRAM_CHAT=43\n")   # anderer Chat: Merker gilt nicht
         ampel, text = self.d.technik_ziel_pruefen()
         self.assertEqual(ampel, self.d.GELB)
         self.assertNotIn("GEHEIM", text)
