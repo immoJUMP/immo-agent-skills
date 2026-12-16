@@ -624,6 +624,55 @@ class KonnektorTest(unittest.TestCase):
         self.assertNotIn("N0 ", text)
         self.assertIn("älteren Nachrichten stehen nur im Team-Chat", text)
 
+    def test_statuszeile_beim_warten(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Postfach prüfen"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        Attrappe.threads[mid] = [{"_id": "s1", "u": {"_id": "u-mila", "name": "Mila"}, "msg": "📬 Lese im Postfach …",
+                                  "ts": "2026-12-16T09:00:00.000Z"}]
+        p = self.k.person_info("chef")
+        a = self.k.eigener_auftrag(p, mid)
+        s = self.k.auftrag_stand(p, a)
+        self.assertFalse(s["geantwortet"], "die Statuszeile ist keine Antwort")
+        self.assertEqual(s["status"], "📬 Lese im Postfach …")
+        self.assertIn("arbeitet gerade: 📬 Lese im Postfach …", s["text"])
+        # als Task: statusMessage zeigt die Zeile, der Task bleibt offen
+        task = self.k.task_stand(p, "auftrag-" + mid)
+        self.assertEqual((task["status"], task["statusMessage"]), ("working", "Mila: 📬 Lese im Postfach …"))
+        # ohne Task: "läuft: ..." statt "läuft noch"
+        text, _ = self.werkzeug(t["access_token"], "auftrag_abwarten", {"auftrag_id": mid, "sekunden": 1})
+        self.assertIn("Stand: läuft: 📬 Lese im Postfach …", text)
+        # Antwort da, Statuszeile (noch) da: Zeile nie im Antworttext, Task wartet, bis die Zeile weg ist
+        Attrappe.threads[mid].append({"u": {"_id": "u-mila", "name": "Mila"}, "msg": "Drei neue Mails.", "ts": "2026-12-16T09:01:00.000Z"})
+        s = self.k.auftrag_stand(p, a)
+        self.assertTrue(s["geantwortet"])
+        self.assertNotIn("Lese im Postfach", s["text"])
+        self.assertEqual(self.k.task_stand(p, "auftrag-" + mid)["status"], "working")
+        Attrappe.threads[mid] = Attrappe.threads[mid][1:]  # Hermes loescht die Zeile nach der Antwort
+        self.assertEqual(self.k.task_stand(p, "auftrag-" + mid)["status"], "completed")
+
+    def test_statuszeile_nur_feste_zeilen(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "x"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        p = self.k.person_info("chef")
+        a = self.k.eigener_auftrag(p, mid)
+        for fremd in ("📬 Lese im Postfach … mieter@beispiel.de", "Herr Müller zahlt nicht …", "📬 lese im postfach …"):
+            with self.subTest(fremd):
+                Attrappe.threads[mid] = [{"u": {"_id": "u-mila"}, "msg": fremd, "ts": "2026-12-16T09:00:00.000Z"}]
+                s = self.k.auftrag_stand(p, a)
+                self.assertEqual(s["status"], "", "nur wortgleiche Zeilen aus der Tabelle")
+                self.assertTrue(s["geantwortet"], "alles andere ist eine normale Nachricht")
+        # Ein Mensch mit einer Tabellenzeile ist keine Statuszeile des Agenten
+        Attrappe.threads[mid] = [{"u": {"_id": "u-chef"}, "msg": "💭 Überlege …", "ts": "2026-12-16T09:00:00.000Z"}]
+        self.assertEqual(self.k.auftrag_stand(p, a)["status"], "")
+
+    def test_statuszeilen_wie_im_plugin(self):
+        import re as _re
+        quelle = (REPO / "skills/agenten-doktor/installer/server/plugins/statuszeile/__init__.py").read_text(encoding="utf-8")
+        self.assertEqual(set(_re.findall(r'"([^"]* …)"', quelle)), set(self.k.STATUSZEILEN),
+                         "Konnektor-Tabelle muss der Plugin-Tabelle entsprechen")
+
     def test_antwort_im_thread(self):
         _, t = self.token({"X-Leitstand-Benutzer": "chef"})
         text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Rückfrage-Test"})

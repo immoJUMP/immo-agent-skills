@@ -95,6 +95,40 @@ KARTEN_ARTEN = {"nahaus-freigaben": (re.compile(r"\bN-[0-9a-f]{10}\b"), "Nahaus-
                 "kalender-freigaben": (re.compile(r"\bK-[0-9a-f]{10}\b"), "Termin im Kalender"),
                 "browser-freigaben": (re.compile(r"\bB-[0-9a-f]{10}\b"), "Browser-Auftrag in Nahaus"),
                 "entwuerfe": (None, "Mail-Entwurf")}
+# Live-Statuszeile der Agenten (Doktor-Plugin "statuszeile"): eine Bot-Nachricht im Thread, die Hermes laufend
+# bearbeitet und nach der Antwort loescht. Durch kommt nur eine Zeile, die WORTGLEICH in dieser festen Tabelle steht
+# (Abgleich mit dem Plugin im Test); alles andere gilt als normale Nachricht. Sie zaehlt nie als Antwort.
+STATUSZEILEN = frozenset((
+    "⏳ Bin dran …",
+    "⏳ Warte kurz …",
+    "⚙️ Arbeite daran …",
+    "🌐 Bereite einen Browser-Auftrag vor …",
+    "🌐 Öffne Nahaus im Browser …",
+    "🏠 Bereite eine Nahaus-Freigabe vor …",
+    "🏠 Prüfe eine Nahaus-Freigabe …",
+    "🏠 Sehe in Nahaus nach …",
+    "🏷️ Sortiere im Postfach …",
+    "💬 Lese im Team-Chat nach …",
+    "💬 Schreibe in den Team-Chat …",
+    "💬 Schreibe …",
+    "💭 Überlege …",
+    "📁 Sehe in der Ablage nach …",
+    "📄 Lese einen Anhang …",
+    "📅 Bereite einen Terminvorschlag vor …",
+    "📅 Sehe im Kalender nach …",
+    "📊 Stelle ein Dashboard bereit …",
+    "📖 Lese eine Arbeitsanweisung …",
+    "📝 Notiere etwas …",
+    "📝 Schreibe einen Vorschlag …",
+    "📬 Lese im Postfach …",
+    "🔎 Suche in früheren Gesprächen …",
+    "🖼️ Sehe mir ein Bild an …",
+    "🗂️ Lese Unterlagen …",
+    "🗂️ Suche in den Unterlagen …",
+    "🗂️ Werte Unterlagen aus …",
+    "🤝 Frage im Team nach …",
+    "🧠 Merke mir etwas …",
+))
 FORMULAR_MAX = 12000       # so viel Karteninhalt passt ins Formular (wie der Leitstand), sonst nur der Link
 SCHLUESSEL_DATEI = "konnektor-schluessel"  # legt der Leitstand an; nur damit nimmt er Entscheidungen vom Konnektor an
 
@@ -408,12 +442,18 @@ def auftrag_stand(person: dict, a: dict) -> dict:
     b = agenten().get(a["agent"], {})
     name = b.get("name", a["agent"])
     nachrichten = thread_lesen(kopf, a["id"])
+    statusnachrichten = [n for n in nachrichten if (n.get("u") or {}).get("_id") == b.get("user_id")
+                         and str(n.get("msg") or "").strip() in STATUSZEILEN]
+    status = str(statusnachrichten[-1].get("msg")).strip() if statusnachrichten else ""
+    nachrichten = [n for n in nachrichten if n not in statusnachrichten]  # nie Antwort, nie im Antworttext
     vom_agent = [n for n in nachrichten if (n.get("u") or {}).get("_id") == b.get("user_id")]
     # Hat die Person im Thread geantwortet (auftrag_antworten), zaehlen nur Antworten des Agenten danach.
     eigene = [i for i, n in enumerate(nachrichten) if (n.get("u") or {}).get("_id") == kopf.get("X-User-Id")]
     neu_vom_agent = [n for n in nachrichten[(eigene[-1] + 1 if eigene else 0):]
                      if (n.get("u") or {}).get("_id") == b.get("user_id")]
     zeilen = [f"Auftrag {a['id']} an {name}, gegeben {zeit_kurz(a['zeit'])}."]
+    if status and not neu_vom_agent:
+        zeilen.append(f"{name} arbeitet gerade: {status}")
     if not nachrichten:
         zeilen.append(f"Noch keine Antwort von {name}. Agenten brauchen meist 30 Sekunden bis wenige Minuten.")
     else:
@@ -436,7 +476,7 @@ def auftrag_stand(person: dict, a: dict) -> dict:
     letzte = max((zeitpunkt(nachricht_zeit(n)) for n in nachrichten), default=0.0)
     if neu_vom_agent:
         zeilen.append(f"\nStellt {name} eine Rückfrage, gibt die Person ihre Antwort mit auftrag_antworten in diesen Thread.")
-    return {"text": "\n".join(zeilen), "name": name, "geantwortet": bool(neu_vom_agent), "letzte": letzte,
+    return {"text": "\n".join(zeilen), "name": name, "geantwortet": bool(neu_vom_agent), "letzte": letzte, "status": status,
             "nachrichten": nachrichten, "agent_uid": b.get("user_id")}
 
 
@@ -490,13 +530,15 @@ def task_stand(person: dict, tid: str) -> dict:
                     "die Karte im Wortlaut zur Entscheidung. Du selbst entscheidest nichts.")
             return {**task, "status": "completed", "result": {"content": [{"type": "text", "text": text}], "isError": False}}
         s["text"] += f"\n\nOffene Freigabe aus diesem Auftrag (Karte {kid}), Entscheidung im Leitstand: {karte_link(kid)}"
-    if s["geantwortet"] and jetzt() - s["letzte"] >= TASK_RUHE_SEK:
+    if s["geantwortet"] and not s["status"] and jetzt() - s["letzte"] >= TASK_RUHE_SEK:  # Statuszeile = arbeitet noch
         return {**task, "status": "completed", "result": {"content": [{"type": "text", "text": s["text"]}], "isError": False}}
     if jetzt() - zeitpunkt(a["zeit"]) > TASK_FRIST_SEK:
         text = s["text"] + f"\n\nNach 24 Stunden ist der Auftrag noch offen. Bitte im Team-Chat bei {s['name']} nachsehen."
         return {**task, "status": "completed", "result": {"content": [{"type": "text", "text": text}], "isError": False}}
     if wartet_auf_freigabe(person, a, s["name"]):
         meldung = f"{s['name']} wartet auf eine Freigabe im Leitstand: {BASIS}/"
+    elif s["status"]:
+        meldung = f"{s['name']}: {s['status']}"
     elif s["geantwortet"]:
         meldung = f"{s['name']} antwortet gerade"
     else:
@@ -538,7 +580,8 @@ def auftrag_abwarten(person: dict, argumente: dict, kontext: Kontext | None = No
     zusatz = (f"{s['name']} wartet auf eine Freigabe im Leitstand ({BASIS}/). Dort entscheiden, nicht hier."
               if wartet_auf_freigabe(person, a, s["name"]) else
               "Noch keine Antwort. Mit derselben ID erneut auftrag_abwarten aufrufen oder der Person sagen, dass es noch läuft.")
-    return f"Stand: läuft noch (nach {frist} Sekunden).\n{zusatz}\n\n{s['text']}"
+    lauf = f"läuft: {s['status']}" if s["status"] else "läuft noch"
+    return f"Stand: {lauf} (nach {frist} Sekunden).\n{zusatz}\n\n{s['text']}"
 
 
 # ---------------------------------------------------------------- Antworten und Freigaben im eigenen Auftrag
