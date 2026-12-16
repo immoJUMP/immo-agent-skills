@@ -2492,10 +2492,13 @@ def leitstand_einrichten(k: dict, defs: dict, rci: dict) -> None:
         b = (rci.get("bots") or {}).get(s) or {}
         rid = (rci.get("raeume") or {}).get(b.get("raum", ""))
         if b.get("user_id") and rid:
+            # nur_inhaber: wie ROCKETCHAT_ALLOWED_USERS in agent_env (Agent mit Telegram nimmt nur den Eigentuemer an);
+            # der Konnektor bietet solche Agenten anderen Personen nicht an.
             bots[s] = {"name": d.get("name", s), "rolle": d.get("rolle", ""), "emoji": d.get("emoji", "🤖"),
-                       "raum": b["raum"], "rid": rid, "user_id": b["user_id"]}
+                       "raum": b["raum"], "rid": rid, "user_id": b["user_id"], "nur_inhaber": bool(d.get("telegram"))}
     sicher_schreiben(DATEN / "leitstand" / "konfig.json", json.dumps(
-        {"domain": k.get("DOMAIN", ""), "firma": k.get("FIRMA", ""), "bots": bots}, ensure_ascii=False, indent=1))
+        {"domain": k.get("DOMAIN", ""), "firma": k.get("FIRMA", ""), "inhaber": k.get("LEITSTAND_INHABER", "inhaber"),
+         "bots": bots}, ensure_ascii=False, indent=1))
     try:
         team_profile_schreiben(defs)
     except Exception as e:  # noqa: BLE001  Profile duerfen das Ausrollen nie blockieren

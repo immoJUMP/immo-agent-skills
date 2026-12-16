@@ -448,6 +448,38 @@ class KonnektorTest(unittest.TestCase):
         _, d = self.modern(t["access_token"], "tasks/get", {"taskId": tid}, faehig=tasks)
         self.assertEqual(d["result"]["status"], "cancelled")
 
+    def test_agent_nur_fuer_inhaber(self):
+        datei = self.tmp / "leitstand" / "konfig.json"
+        vorher = datei.read_text()
+        d = json.loads(vorher)
+        d["inhaber"] = "chef"
+        d["bots"]["kai"]["nur_inhaber"] = True
+        datei.write_text(json.dumps(d))
+        try:
+            formular = {"elicitation": {"form": {}}}
+            _, t = self.token({"X-Leitstand-Email": "postfach@firma.example"})
+            _, r = self.modern(t["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "x"}},
+                               faehig=formular)
+            auswahl = r["result"]["inputRequests"]["auftrag_angaben"]["params"]["requestedSchema"]["properties"]["agent"]["oneOf"]
+            self.assertEqual({x["const"] for x in auswahl}, {"mila"}, "Kai nimmt nur Auftraege vom Inhaber an")
+            vorher_posts = len(Attrappe.posts)
+            text, fehler = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Kai", "auftrag": "x"})
+            self.assertTrue(fehler)
+            self.assertIn("nur vom Inhaber", text)
+            self.assertEqual(len(Attrappe.posts), vorher_posts, "nichts gepostet")
+            werkzeuge = {w["name"]: w for w in self.modern(t["access_token"], "tools/list")[1]["result"]["tools"]}
+            self.assertNotIn("Kai", werkzeuge["auftrag_geben"]["inputSchema"]["properties"]["agent"]["description"])
+            # der Inhaber sieht beide
+            _, t2 = self.token({"X-Leitstand-Email": "chef@firma.example"})
+            _, r = self.modern(t2["access_token"], "tools/call", {"name": "auftrag_geben", "arguments": {"auftrag": "x"}},
+                               faehig=formular)
+            auswahl = r["result"]["inputRequests"]["auftrag_angaben"]["params"]["requestedSchema"]["properties"]["agent"]["oneOf"]
+            self.assertEqual({x["const"] for x in auswahl}, {"mila", "kai"})
+            _, s = self.modern(t2["access_token"], "resources/read", {"uri": "skill://agenten-team/SKILL.md"})
+            self.assertIn("(Aufträge nur vom Inhaber)", s["result"]["contents"][0]["text"])
+        finally:
+            datei.write_text(vorher)
+
     def test_skill_ueber_mcp(self):
         _, t = self.token({"X-Leitstand-Benutzer": "chef"})
         _, d = self.modern(t["access_token"], "skills/list")

@@ -191,6 +191,19 @@ def agenten() -> dict:
     return json_lesen(LEITSTAND_DATEN / "konfig.json", {}).get("bots") or {}
 
 
+def inhaber() -> str:
+    return str(json_lesen(LEITSTAND_DATEN / "konfig.json", {}).get("inhaber") or "")
+
+
+def agenten_fuer(kennung: str | None) -> dict:
+    """Agenten, die Auftraege dieser Person annehmen. Agenten mit "nur_inhaber" (Geschaeftsfuehrung) lassen im
+    Team-Chat nur den Inhaber zu; anderen bietet der Konnektor sie gar nicht erst an. None = alle (ohne Person)."""
+    alle = agenten()
+    if kennung is None or kennung == inhaber():
+        return alle
+    return {s: b for s, b in alle.items() if not b.get("nur_inhaber")}
+
+
 def agent_finden(name: str) -> tuple[str, dict] | tuple[None, None]:
     name = (name or "").strip().lower().lstrip("@")
     for slug, b in agenten().items():
@@ -273,12 +286,12 @@ class Ergebnis:
         self.text, self.struktur = text, struktur
 
 
-def agent_auswahl() -> list:
+def agent_auswahl(kennung: str | None = None) -> list:
     return [{"const": s, "title": (f"{b.get('name', s)} ({b['rolle']})" if b.get("rolle") else b.get("name", s))[:100]}
-            for s, b in agenten().items()]
+            for s, b in agenten_fuer(kennung).items()]
 
 
-def auftrag_angaben(argumente: dict, kontext: Kontext) -> tuple[str | None, dict | None, str]:
+def auftrag_angaben(argumente: dict, kontext: Kontext, kennung: str | None = None) -> tuple[str | None, dict | None, str]:
     """Agent und Text des Auftrags; fehlt etwas und kann der Client Formulare, wird zurueckgefragt."""
     slug, b = agent_finden(argumente.get("agent", ""))
     text = str(argumente.get("auftrag") or "").strip()
@@ -291,11 +304,11 @@ def auftrag_angaben(argumente: dict, kontext: Kontext) -> tuple[str | None, dict
             slug, b = agent_finden(str(inhalt["agent"]))
         if not text and inhalt.get("auftrag"):
             text = str(inhalt["auftrag"]).strip()
-    if (slug and text) or not kontext.formular or not agenten():
+    if (slug and text) or not kontext.formular or not agenten_fuer(kennung):
         return slug, b, text
     felder, pflicht = {}, []
     if not slug:
-        felder["agent"] = {"type": "string", "title": "An wen geht der Auftrag?", "oneOf": agent_auswahl()}
+        felder["agent"] = {"type": "string", "title": "An wen geht der Auftrag?", "oneOf": agent_auswahl(kennung)}
         pflicht.append("agent")
     if not text:
         felder["auftrag"] = {"type": "string", "title": "Auftrag", "description": "So, wie du ihn im Team-Chat schreiben würdest",
@@ -308,11 +321,15 @@ def auftrag_angaben(argumente: dict, kontext: Kontext) -> tuple[str | None, dict
 
 
 def auftrag_geben(person: dict, argumente: dict, kontext: Kontext | None = None) -> str:
-    slug, b, text = auftrag_angaben(argumente, kontext or Kontext())
+    slug, b, text = auftrag_angaben(argumente, kontext or Kontext(), person["kennung"])
     if text == "abgebrochen":
         return "Abgebrochen. Es wurde kein Auftrag gegeben."
     if not slug:
-        raise ValueError("Diesen Agenten gibt es nicht. Verfuegbar: " + ", ".join(x.get("name", s) for s, x in agenten().items()))
+        raise ValueError("Diesen Agenten gibt es nicht. Verfuegbar: "
+                         + ", ".join(x.get("name", s) for s, x in agenten_fuer(person["kennung"]).items()))
+    if slug not in agenten_fuer(person["kennung"]):
+        raise ValueError(f"{b.get('name', slug)} nimmt Aufträge nur vom Inhaber an. Verfuegbar: "
+                         + ", ".join(x.get("name", s) for s, x in agenten_fuer(person["kennung"]).items()))
     if not text:
         raise ValueError("Der Auftrag ist leer.")
     if len(text) > AUFTRAG_MAX:
@@ -605,9 +622,9 @@ WERKZEUGE = {
 }
 
 
-def werkzeugliste(kontext: Kontext | None = None) -> list:
+def werkzeugliste(kontext: Kontext | None = None, kennung: str | None = None) -> list:
     kontext = kontext or Kontext()
-    namen = ", ".join(b.get("name", s) for s, b in agenten().items())
+    namen = ", ".join(b.get("name", s) for s, b in agenten_fuer(kennung).items())
     liste = []
     for name, w in WERKZEUGE.items():
         schema = json.loads(json.dumps(w["inputSchema"]))
@@ -640,6 +657,8 @@ def skill_text() -> str:
     for s, b in agenten().items():
         rolle = str(b.get("rolle") or "").strip()
         zust = str(b.get("zustaendig") or "").strip()
+        if b.get("nur_inhaber"):
+            zust = (zust + " " if zust else "") + "(Aufträge nur vom Inhaber)"
         zeilen.append(f"| {b.get('name', s)} | {rolle or 'ohne Rolle'} | {zust or 'siehe Rolle'} |")
     tabelle = "\n".join(zeilen) or "| (noch keine Agenten eingerichtet) | | |"
     return f"""---
@@ -1026,7 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
         if methode == "ping":
             return ok({})
         if methode == "tools/list":
-            return ok({"tools": werkzeugliste()})
+            return ok({"tools": werkzeugliste(None, person["kennung"])})
         if methode == "resources/list":
             return ok({"resources": []})
         if methode == "resources/read":
@@ -1118,7 +1137,7 @@ class Handler(BaseHTTPRequestHandler):
         if methode == "ping":
             return ok({})
         if methode == "tools/list":
-            return ok({"tools": werkzeugliste(kontext)}, 60000)
+            return ok({"tools": werkzeugliste(kontext, person["kennung"])}, 60000)
         if methode == "tools/call":
             name, argumente = params.get("name"), params.get("arguments") or {}
             if not WERKZEUGE.get(name) or not isinstance(argumente, dict):
