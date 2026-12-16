@@ -580,6 +580,15 @@ function zeichnen() {
     sys.append(z);
   });
   $("#link-chat").href = lage.domain ? `https://chat.${lage.domain}` : "#";
+  // Abmelden gibt es nur mit dem Anmeldedienst (Google mit Passwortfeld). Bei reiner Passwort-Anmeldung
+  // (Basic-Auth) vergisst der Browser das Passwort erst beim Schliessen, dann bleibt der Knopf weg.
+  if (lage.benutzer) $("#konto-name").textContent = wer(lage.benutzer);
+  if (anmeldedienst === null) {
+    anmeldedienst = false;
+    fetch("/oauth2/auth", { cache: "no-store", redirect: "manual" })
+      .then(r => { anmeldedienst = r.status === 202 || r.status === 401; $("#konto").hidden = !(anmeldedienst && lage.benutzer); })
+      .catch(() => {});
+  } else $("#konto").hidden = !(anmeldedienst && lage.benutzer);
   const st = $("#stand");
   const pruefZeit = lage.status && lage.status.zeit ? ` · Check ${alter(lage.status.zeit)}` : "";
   st.textContent = `${lage.firma || "Agenten-Team"} · Stand ${new Date(lage.stand).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })}${pruefZeit}`;
@@ -868,4 +877,5 @@ if (location.hash.startsWith("#team")) { const t = $("#tab-team"); if (t) t.clic
 setInterval(() => { if (!document.hidden) laden(); }, 30000);
 
 // Anzeigename einer Kennung aus benutzer.json im Leitstand.
+let anmeldedienst = null;  // null = noch nicht geprueft
 function wer(kennung) { return (lage && lage.namen && lage.namen[kennung]) || kennung; }

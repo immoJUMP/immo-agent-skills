@@ -130,6 +130,8 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .zeile .rechts{margin-left:auto;text-align:right;font-size:.78rem;color:var(--leise)}
 .zeile a{color:var(--akzent);font-weight:600;text-decoration:none}
 .wv-kopf{margin-top:24px}.wv-fehler .r{color:var(--gelb)}
+.konto[hidden]{display:none}
+.konto{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 4px 0;padding:12px 16px;background:var(--flaeche);border-radius:14px;font-size:.95rem}.konto .knopf{text-decoration:none;text-align:center;flex:none}
 .links{margin:18px 4px;font-size:.9rem}.links a{color:var(--akzent);font-weight:600;text-decoration:none}
 
 /* Leiste unten */

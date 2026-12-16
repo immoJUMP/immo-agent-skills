@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Leitstand">
 <link rel="manifest" href="/manifest.json">
-<link rel="stylesheet" href="/app.css?v=10">
+<link rel="stylesheet" href="/app.css?v=11">
 <link rel="stylesheet" href="/marke.css?v=6">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
@@ -49,6 +49,10 @@
   <section id="seite-system" class="seite" aria-labelledby="tab-system">
     <h2>System</h2>
     <div id="system" class="liste"></div>
+    <div id="konto" class="konto" hidden>
+      <span>Angemeldet als <b id="konto-name"></b></span>
+      <a id="abmelden" class="knopf leise" href="/oauth2/sign_out?rd=%2F">Abmelden</a>
+    </div>
     <p class="links"><a id="link-chat" href="#" target="_blank" rel="noopener">Team-Chat öffnen</a> · <a href="/system/" target="_blank" rel="noopener">Startseite und Dashboards</a></p>
   </section>
 </main>
@@ -99,6 +103,6 @@
 </template>
 
 <div id="meldung" class="meldung" role="status" hidden></div>
-<script src="/app.js?v=10"></script>
+<script src="/app.js?v=11"></script>
 </body>
 </html>
