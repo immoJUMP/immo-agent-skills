@@ -19,6 +19,10 @@ route {
 		reverse_proxy leitstand:8080
 	}
 	handle {
+		# Gespeicherte Basic-Anmeldung (aus der Zeit mit Passwort-Leitstand) nicht annehmen: oauth2-proxy wertet
+		# einen Authorization-Kopf sonst bei jeder Anfrage aus, dann wirken Abmelden und Kontowechsel nicht.
+		# /mcp und die Konnektor-Endpunkte (Bearer) liegen oben in konnektor-offen und sind davon nicht betroffen.
+		request_header -Authorization
 		forward_auth anmeldung:4180 {
 			uri /oauth2/auth
 			copy_headers X-Auth-Request-User X-Auth-Request-Email
