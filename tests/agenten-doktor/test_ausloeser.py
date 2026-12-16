@@ -413,5 +413,99 @@ class AusloeserTest(unittest.TestCase):
         self.assertEqual(self.d.ausloeser_agent({}, DEFS), "vera")
 
 
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class OhneKarteTest(unittest.TestCase):
+    """Mail ohne Karte: Weckauftrag ohne Ergebnis bekommt einmal eine Warnkarte, kein zweiter Weckruf."""
+
+    def setUp(self):
+        self.d = doktor_laden(Path(tempfile.mkdtemp()))
+        self.d.logbuch = lambda *a, **k: None
+        self.postfach = {"m1": mail("m1", "Heizung kalt", "Seit gestern kalt.", thread="t-m1"),
+                         "m2": mail("m2", "Frage Nebenkosten", "Wann kommt die Abrechnung?"),
+                         "m3": mail("m3", "Zählerstand", "Anbei."), "m4": mail("m4", "Kaution", "Bitte zurück."),
+                         "m5": mail("m5", "Schlüssel", "Verloren."), "m6": mail("m6", "Danke", "Alles gut.")}
+        self.weckrufe, self.karten = [], []
+        self.d.wache_lesen = lambda pfad: {"messages": []} if pfad.startswith("messages?") else self.postfach[pfad.split("/")[1].split("?")[0]]
+        self.d.run = lambda cmd, **kw: self.weckrufe.append(cmd)
+        self.d.taeuschung_posten = lambda slug, text: self.karten.append((slug, text)) or "k"
+        self.jetzt = 1_800_000_000.0
+        cron = self.d.agent_pfade("vera")["hermes"] / "cron"
+        (cron / "output").mkdir(parents=True)
+        self.cron = cron
+
+    def iso(self, s):
+        import datetime as dt
+        return dt.datetime.fromtimestamp(s).astimezone().isoformat()
+
+    def job(self, jid, mid, erstellt, **felder):
+        j = {"id": jid, "name": f"postfach-{mid}", "created_at": self.iso(erstellt), "last_status": None,
+             "last_run_at": None, "last_failure": None, "last_delivery_error": None}
+        j.update(felder)
+        return j
+
+    def ausgabe(self, jid, antwort):
+        (self.cron / "output" / jid).mkdir()
+        (self.cron / "output" / jid / "2026-12-16_08-00-00.md").write_text(
+            f"# Cron Job: postfach-x\n\n## Prompt\n\nNeue Mail\n\n## Response\n\n{antwort}\n")
+
+    def test_vier_faelle_ohne_karte_und_keine_rueckwirkung(self):
+        z = {}
+        self.assertEqual(self.d.ohne_karte_pruefen(z, "vera", "Vera", self.jetzt), 0)  # Startpunkt merken
+        t = self.jetzt + 10
+        lauf = self.iso(t + 60)
+        jobs = [self.job("j0", "alt", self.jetzt - 3600, last_status="error"),          # vor dem Start: nie melden
+                self.job("j1", "m1", t, last_status="error", last_run_at=lauf, last_failure={"at": lauf}),
+                self.job("j2", "m2", t, last_status="delivery_failed", last_run_at=lauf, last_delivery_error="502"),
+                self.job("j3", "m3", t),                                                   # nie gelaufen
+                self.job("j4", "m4", t, last_status="ok", last_run_at=lauf),               # leere Antwort
+                self.job("j5", "m5", t, last_status="ok", last_run_at=lauf),               # [SILENT] ist in Ordnung
+                self.job("j6", "m6", t, last_status="ok", last_run_at=lauf)]               # Karte vorhanden
+        (self.cron / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+        self.ausgabe("j4", "")
+        self.ausgabe("j5", "[SILENT]")
+        self.ausgabe("j6", "🟡 ENTSCHEIDUNG [V-H1-Schlüssel] Danke\nLage: x")
+        z["verlauf"] = {"t-m1": {"vorgang": "H1-W3-Heizung"}}
+        # 10 Minuten spaeter: j3 darf noch warten, hoechstens drei Karten je Lauf
+        n = self.d.ohne_karte_pruefen(z, "vera", "Vera", t + 600)
+        self.assertEqual(n, 3)
+        texte = [k for _, k in self.karten]
+        self.assertTrue(texte[0].startswith("🟡 ENTSCHEIDUNG [V-H1-W3-Heizung] Mail ohne Karte: Heizung kalt\n"))
+        self.assertIn("Lage: Mail von mieterin@example.org. Vera hat dazu keine Karte erstellt (Lauf mit Fehler abgebrochen).", texte[0])
+        self.assertIn("keinen automatischen zweiten Versuch", texte[0])
+        self.assertNotIn("Seit gestern", texte[0])  # kein Mailtext
+        self.assertIn("(Karte konnte nicht zugestellt werden)", texte[1])
+        self.assertIn("[V-Ohne-Karte-m2]", texte[1])
+        self.assertIn("(leere Antwort)", texte[2])
+        self.assertEqual(self.weckrufe, [])  # nie neu wecken
+        # eine Stunde spaeter: j3 nie gelaufen; schon gemeldete nicht doppelt
+        n = self.d.ohne_karte_pruefen(z, "vera", "Vera", t + 3600)
+        self.assertEqual(n, 1)
+        self.assertIn("noch nicht gelaufen", self.karten[-1][1])
+        self.assertEqual(self.d.ohne_karte_pruefen(z, "vera", "Vera", t + 3700), 0)
+        self.assertEqual(len(self.karten), 4)
+        betreffe = [k.split("Mail ohne Karte: ", 1)[1].split("\n", 1)[0] for _, k in self.karten]
+        self.assertEqual(betreffe, ["Heizung kalt", "Frage Nebenkosten", "Kaution", "Zählerstand"])
+
+    def test_kaputte_oder_fremde_eintraege_werden_uebergangen(self):
+        z = {"ohne_karte_seit": self.jetzt - 10}
+        (self.cron / "jobs.json").write_text(json.dumps({"jobs": [
+            "kein dict", {"name": "postfach-../../etc", "id": "j1", "created_at": self.iso(self.jetzt), "last_status": "error"},
+            {"name": "anderer-job", "id": "j2", "created_at": self.iso(self.jetzt), "last_status": "error"},
+            {"name": "postfach-m1", "id": "../x", "created_at": self.iso(self.jetzt), "last_status": "error"},
+            {"name": "postfach-m1", "id": "j3", "created_at": "kaputt", "last_status": "error"}]}))
+        self.assertEqual(self.d.ohne_karte_pruefen(z, "vera", "Vera", self.jetzt), 0)
+        (self.cron / "jobs.json").write_text("{kein json")
+        self.assertEqual(self.d.ohne_karte_pruefen(z, "vera", "Vera", self.jetzt), 0)
+
+    def test_im_ausloeserlauf_und_abschaltbar(self):
+        aufrufe = []
+        self.d.ohne_karte_pruefen = lambda z, slug, name, j: aufrufe.append((slug, name)) or 2
+        self.d.ausloeser_lauf({"AUSLOESER_WECKEN": "karte", "AUSLOESER_AGENT": "vera"}, DEFS)  # erster Lauf
+        erg = self.d.ausloeser_lauf({"AUSLOESER_WECKEN": "karte", "AUSLOESER_AGENT": "vera"}, DEFS)
+        self.assertEqual((erg["ohne_karte"], aufrufe), (2, [("vera", "Vera")]))
+        erg = self.d.ausloeser_lauf({"AUSLOESER_WECKEN": "karte", "AUSLOESER_AGENT": "vera", "AUSLOESER_OHNE_KARTE": "aus"}, DEFS)
+        self.assertEqual((erg["ohne_karte"], len(aufrufe)), (0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

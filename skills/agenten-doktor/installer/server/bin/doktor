@@ -2925,6 +2925,107 @@ def taeuschung_posten(slug: str, text: str) -> str:
     return ((d or {}).get("message") or {}).get("_id", "")
 
 
+# Mail ohne Karte: Weckauftraege des Agenten, die keine Karte gebracht haben (Lauf mit Fehler, Karte nicht zugestellt,
+# nie gestartet, leere Antwort). Der Doktor legt dazu einmal eine Warnkarte in den Raum des Agenten, damit keine Mail
+# still verloren geht. Er weckt den Agenten nicht erneut (kein automatischer zweiter Versuch).
+# Schalter in konfig.env: AUSLOESER_OHNE_KARTE = an | aus (Standard an).
+OHNE_KARTE_MAX = 3                 # Warnkarten je Lauf, der Rest folgt im naechsten Lauf
+OHNE_KARTE_WARTEN_S = 30 * 60      # so lange darf ein Auftrag auf seinen Start warten
+OHNE_KARTE_TAGE = 2                # aeltere Auftraege werden nicht mehr betrachtet
+
+
+def _zeit_s(wert) -> float:
+    try:
+        return dt.datetime.fromisoformat(str(wert)).timestamp() if wert else 0.0
+    except ValueError:
+        return 0.0
+
+
+def ohne_karte_finden(slug: str, seit: float, jetzt_s: float) -> list:
+    """[(gmail_id, grund)] fuer Weckauftraege seit `seit`, die keine Karte gebracht haben. Liest jobs.json und die
+    Ausgaben des Agenten (vom Agenten beschreibbar, darum nur Muster und Zeitstempel, nichts wird ausgefuehrt)."""
+    h = agent_pfade(slug)["hermes"] / "cron"
+    try:
+        roh = json.loads(sicher_lesen(h / "jobs.json").decode("utf-8"))
+    except (OSError, Fehler, ValueError):
+        return []
+    jobs = roh.get("jobs", []) if isinstance(roh, dict) else roh
+    funde = []
+    for j in jobs if isinstance(jobs, list) else []:
+        if not isinstance(j, dict):
+            continue
+        m = re.fullmatch(r"postfach-([A-Za-z0-9_-]{1,40})", str(j.get("name") or ""))
+        jid = str(j.get("id") or "")
+        if not m or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", jid):
+            continue
+        erstellt = _zeit_s(j.get("created_at"))
+        if erstellt < seit or jetzt_s - erstellt > OHNE_KARTE_TAGE * 86400:
+            continue
+        status = str(j.get("last_status") or "")
+        grund = ""
+        if status == "error" or j.get("last_failure"):
+            grund = "Lauf mit Fehler abgebrochen"
+        elif status == "delivery_failed" or j.get("last_delivery_error"):
+            grund = "Karte konnte nicht zugestellt werden"
+        elif j.get("last_fire_error"):
+            grund = "Auftrag wurde nicht gestartet"
+        elif not j.get("last_run_at"):
+            if jetzt_s - erstellt > OHNE_KARTE_WARTEN_S:
+                grund = "Auftrag ist nach 30 Minuten noch nicht gelaufen"
+        else:
+            ausgaben = sorted((h / "output" / jid).glob("*.md")) if (h / "output" / jid).is_dir() else []
+            if ausgaben:
+                try:
+                    t = sicher_lesen(ausgaben[-1]).decode("utf-8", "replace")
+                except (OSError, Fehler):
+                    t = ""
+                if t and not t.partition("\n## Response\n")[2].strip():
+                    grund = "leere Antwort"
+        if grund:
+            funde.append((m.group(1), grund))
+    return funde
+
+
+def ohne_karte_karte(mail: dict, gmail_id: str, grund: str, vorgang: str, agent_name: str) -> str:
+    """Warnkarte im Leitstand-Format. Kein Mailtext, nur Absenderadresse und Betreff."""
+    m = re.search(r"<([^<>@\s]+@[^<>\s]+)>", mail.get("von") or "")
+    von = (m.group(1) if m else (mail.get("von") or "unbekannt")).strip()[:120]
+    betreff = re.sub(r"\s+", " ", mail.get("betreff") or "").strip()[:120] or f"Gmail-ID {gmail_id}"
+    name = agent_name or "Der Agent"
+    return (f"🟡 ENTSCHEIDUNG [V-{vorgang}] Mail ohne Karte: {betreff}\n"
+            f"Lage: Mail von {von}. {name} hat dazu keine Karte erstellt ({grund}). Nichts wurde gesendet. "
+            "Es gibt keinen automatischen zweiten Versuch.\n"
+            "Vorschlag: Mail im Postfach von Hand ansehen.\n"
+            "Optionen: 1) Angesehen, erledigt 2) Selbst beantworten")
+
+
+def ohne_karte_pruefen(z: dict, slug: str, agent_name: str, jetzt_s: float) -> int:
+    """Legt je Mail ohne Karte einmal eine Warnkarte an. Gibt die Zahl der neuen Karten zurueck."""
+    gemeldet = z.setdefault("ohne_karte", {})
+    seit = z.setdefault("ohne_karte_seit", jetzt_s)  # nichts rueckwirkend melden
+    n = 0
+    for gmail_id, grund in ohne_karte_finden(slug, seit, jetzt_s):
+        if gmail_id in gemeldet or n >= OHNE_KARTE_MAX:
+            continue
+        try:
+            mail = mail_auswerten(wache_lesen(f"messages/{gmail_id}?format=full"))
+        except (Fehler, OSError, ValueError, KeyError):
+            mail = {}
+        thr = mail.get("thread") or ""
+        vorgang = (z.get("verlauf") or {}).get(thr, {}).get("vorgang") or \
+            "Ohne-Karte-" + (re.sub(r"[^A-Za-z0-9]", "", gmail_id)[-6:] or jetzt().strftime("%d%H%M"))
+        try:
+            taeuschung_posten(slug, ohne_karte_karte(mail, gmail_id, grund, vorgang, agent_name))
+        except Fehler as e:
+            logbuch("Mail ohne Karte: Warnkarte nicht gepostet", [f"Gmail-ID {gmail_id}", grund, str(e)[:200]], "fehler")
+            continue
+        gemeldet[gmail_id] = jetzt_s
+        n += 1
+        logbuch("Mail ohne Karte gemeldet", [f"Gmail-ID {gmail_id}", grund], "warnung")
+    z["ohne_karte"] = {i: t for i, t in gemeldet.items() if jetzt_s - t < 8 * 86400}
+    return n
+
+
 def _mail_text(teil: dict, tiefe: int = 0) -> str:
     """Reiner Text aus einer Gmail-Nachricht (format=full); HTML nur, wenn es keinen Text gibt."""
     if tiefe > 8:
@@ -3115,7 +3216,7 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
     wecken = ausloeser_modus(k, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll"))
     taeuschung = ausloeser_modus(k, "AUSLOESER_TAEUSCHUNG", ("aus", "schatten", "an"))
     erg = {"neu": 0, "notfall": 0, "gemeldet": 0, "geweckt": 0, "fehler": 0, "erster_lauf": False, "gelernt": 0, "alias": 0,
-           "taeuschung": 0, "gewarnt": 0}
+           "taeuschung": 0, "gewarnt": 0, "ohne_karte": 0}
     if notfall == "aus" and wecken == "aus":
         return erg
     AUSLOESER_DIR.mkdir(parents=True, exist_ok=True)
@@ -3141,6 +3242,11 @@ def ausloeser_lauf(k: dict, defs: dict) -> dict:
                     return mail_thread[mid]
                 return (wache_lesen(f"messages/{mid}?format=metadata") or {}).get("threadId", "")
             erg.update(vorgaenge_lernen(z, slug, thread_von))
+            if k.get("AUSLOESER_OHNE_KARTE", "an") != "aus":
+                try:
+                    erg["ohne_karte"] = ohne_karte_pruefen(z, slug, agent_name, jetzt_s)
+                except (Fehler, OSError, ValueError) as e:
+                    logbuch("Mail ohne Karte: Pruefung fehlgeschlagen", [str(e)[:200]], "fehler")
         neue = [i for i in reversed(ids) if i not in gesehen and i not in offen]  # aelteste zuerst
         erg["neu"] = len(neue)
         for i in neue:
@@ -3234,7 +3340,7 @@ def cmd_ausloeser(a):
         if not geheim().get("GMAIL_REFRESH_TOKEN"):
             return
         erg = ausloeser_lauf(k, agenten_definitionen())
-        if erg["erster_lauf"] or erg["neu"] or erg["fehler"] or erg["alias"]:
+        if erg["erster_lauf"] or erg["neu"] or erg["fehler"] or erg["alias"] or erg.get("ohne_karte"):
             print(json.dumps({"ausloeser_lauf": erg}), flush=True)
 
 
