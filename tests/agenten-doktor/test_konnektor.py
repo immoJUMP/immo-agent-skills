@@ -606,6 +606,24 @@ class KonnektorTest(unittest.TestCase):
         finally:
             self._freigabe_abbau()
 
+    def test_lange_antwort_ungekuerzt(self):
+        _, t = self.token({"X-Leitstand-Benutzer": "chef"})
+        text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Lange Liste"})
+        mid = text.split("Auftrags-ID: ")[1].split()[0]
+        lang = "Anfang " + "x" * 4900 + " Mitte " + "y" * 3000 + " Signatur: Tel. 0221 123"
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila", "name": "Mila"}, "msg": lang, "ts": "2026-12-16T09:00:00.000Z"},
+                                 {"u": {"_id": "u-mila", "name": "Mila"}, "msg": "Teil 2", "ts": "2026-12-16T09:00:01.000Z"}]
+        text, _ = self.werkzeug(t["access_token"], "auftrag_status", {"auftrag_id": mid})
+        self.assertIn(lang, text, "ganze Nachricht samt Signatur")
+        self.assertLess(text.index("Signatur"), text.index("Teil 2"), "Reihenfolge bleibt")
+        # sehr viele lange Nachrichten: aeltere fallen ganz weg, die neueste bleibt vollstaendig
+        Attrappe.threads[mid] = [{"u": {"_id": "u-mila"}, "msg": f"N{i} " + "z" * 9000, "ts": f"2026-12-16T09:00:0{i}.000Z"}
+                                 for i in range(6)]
+        text, _ = self.werkzeug(t["access_token"], "auftrag_status", {"auftrag_id": mid})
+        self.assertIn("N5 " + "z" * 9000, text)
+        self.assertNotIn("N0 ", text)
+        self.assertIn("älteren Nachrichten stehen nur im Team-Chat", text)
+
     def test_antwort_im_thread(self):
         _, t = self.token({"X-Leitstand-Benutzer": "chef"})
         text, _ = self.werkzeug(t["access_token"], "auftrag_geben", {"agent": "Mila", "auftrag": "Rückfrage-Test"})

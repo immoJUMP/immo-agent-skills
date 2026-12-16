@@ -66,7 +66,8 @@ CODE_SEK = 300
 ZUSTIMMUNG_SEK = 600
 MAX_CLIENTS = 200
 AUFTRAG_MAX = 4000
-ANTWORT_MAX = 3000
+ANTWORT_MAX = 12000        # Zeichen je Nachricht im Thread (lange Agenten-Antworten, Mail-Entwuerfe mit Signatur)
+THREAD_MAX = 30000         # Zeichen fuer alle gezeigten Nachrichten zusammen; aeltere fallen zuerst weg, nie ein Mittelteil
 PROTOKOLL_VERSIONEN = ("2025-11-25", "2025-06-18", "2025-03-26")
 MODERN = "2026-07-28"
 ALLE_VERSIONEN = (MODERN,) + PROTOKOLL_VERSIONEN
@@ -417,12 +418,21 @@ def auftrag_stand(person: dict, a: dict) -> dict:
         zeilen.append(f"Noch keine Antwort von {name}. Agenten brauchen meist 30 Sekunden bis wenige Minuten.")
     else:
         zeilen.append(f"{len(vom_agent)} Antwort(en) von {name}, {len(nachrichten) - len(vom_agent)} von Menschen im Thread.")
-        for n in nachrichten[-8:]:
+        bloecke, summe = [], 0
+        for n in reversed(nachrichten[-20:]):  # neueste zuerst einplanen, dann in zeitlicher Reihenfolge zeigen
             wer = (n.get("u") or {}).get("name") or (n.get("u") or {}).get("username", "")
             text = str(n.get("msg") or "")
             if len(text) > ANTWORT_MAX:
-                text = text[:ANTWORT_MAX] + " […gekürzt, ganz im Team-Chat]"
-            zeilen.append(f"\n— {wer} ({zeit_kurz(nachricht_zeit(n))}):\n{text}")
+                text = text[:ANTWORT_MAX] + f" […ab hier gekürzt ({len(text)} Zeichen), vollständig im Team-Chat]"
+            block = f"\n— {wer} ({zeit_kurz(nachricht_zeit(n))}):\n{text}"
+            if bloecke and summe + len(block) > THREAD_MAX:
+                break
+            bloecke.append(block)
+            summe += len(block)
+        weg = len(nachrichten) - len(bloecke)
+        if weg:
+            zeilen.append(f"(Die {weg} älteren Nachrichten stehen nur im Team-Chat.)")
+        zeilen.extend(reversed(bloecke))
     letzte = max((zeitpunkt(nachricht_zeit(n)) for n in nachrichten), default=0.0)
     if neu_vom_agent:
         zeilen.append(f"\nStellt {name} eine Rückfrage, gibt die Person ihre Antwort mit auftrag_antworten in diesen Thread.")
@@ -1405,11 +1415,11 @@ class Handler(BaseHTTPRequestHandler):
                 return fehler(200, -32602, "Resource not found")
             return ok({"contents": [inhalt]}, 60000)
         if methode == "skills/list":
-            return ok({"skills": [skill_eintrag()]}, 300000)
+            return ok({"skills": [skill_eintrag()]}, 60000)  # kurz: Digest aendert sich mit der Agentenliste
         if methode == "skills/get":
             if params.get("uri") != SKILL_URI:
                 return fehler(200, -32602, "Unbekannter Skill")
-            return ok({"skill": skill_eintrag()}, 300000)
+            return ok({"skill": skill_eintrag()}, 60000)
         if methode in ("tasks/get", "tasks/update", "tasks/cancel"):
             tid = str(params.get("taskId") or "")
             try:
