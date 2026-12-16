@@ -178,22 +178,73 @@ main{max-width:960px;margin:0 auto;padding:6px 16px 24px}
 .schritte li{margin:.15rem 0}
 img.bildschirm{display:block;width:100%;max-width:640px;margin:.5rem 0;border:1px solid rgba(0,0,0,.12);border-radius:8px}
 
-/* Team: Profile aller Agenten (nur lesen) */
-.profile{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
-.profil{background:var(--flaeche);border-radius:var(--radius);box-shadow:var(--schatten);padding:16px}
-.profil-kopf{display:flex;gap:14px;align-items:center}
-.avatar{width:72px;height:72px;border-radius:50%;flex:none;background:var(--akzent-hell)}
-.profil-titel{min-width:0}
-.profil h3{margin:0;font-size:1.05rem;font-weight:700}
-.profil .rolle{margin:1px 0 0;color:var(--akzent);font-weight:600;font-size:.9rem}
-.profil .ort,.profil .live{margin:4px 0 0;color:var(--leise);font-size:.78rem}
-.profil .live a{color:var(--akzent);font-weight:600;text-decoration:none}
-.profil .wo{display:inline-block;padding:1px 7px;border-radius:999px;font-weight:600;font-size:.7rem;background:var(--akzent-hell);color:var(--akzent)}
-.profil .wo.server{background:var(--akzent);color:var(--auf-akzent)}
-.profil .identitaet{margin:12px 0 0;font-size:.9rem;line-height:1.45}
-.profil details{margin-top:10px}
-.profil h4{margin:12px 0 4px;font-size:.78rem;text-transform:none;color:var(--leise);font-weight:600}
-.profil ul{margin:0;padding-left:18px;font-size:.86rem;line-height:1.45}
-.profil .fuss{margin:10px 0 0;color:var(--leise);font-size:.72rem}
-.profil .mehr>:not(summary){margin-left:12px;margin-right:12px}
-.profil .mehr[open]{padding-bottom:12px}
+/* Team: Galerie und Profil (nur lesen) */
+.galerie{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.kachel{display:flex;flex-direction:column;align-items:center;text-align:center;gap:2px;padding:20px 12px 16px;border:0;cursor:pointer;
+  background:var(--flaeche);border-radius:var(--radius);box-shadow:var(--schatten);transition:transform .15s,box-shadow .15s}
+.kachel:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(0,0,0,.05),0 12px 32px rgba(0,0,0,.08)}
+.kachel:active{transform:scale(.98)}
+.kachel:focus-visible{outline:3px solid var(--akzent);outline-offset:2px}
+.kachel-bild{position:relative;margin-bottom:10px}
+.kachel .avatar{width:104px;height:104px;border-radius:50%;display:block}
+.avatar.ohne,.p-avatar.ohne{display:grid;place-items:center;background:var(--akzent-hell);color:var(--akzent);font-weight:700;font-size:2.4rem}
+.kachel .punkt{position:absolute;left:6px;top:6px;width:14px;height:14px;border-radius:50%;background:var(--gruen);border:3px solid var(--flaeche)}
+.kachel-name{font-size:1.05rem;font-weight:700;letter-spacing:-.01em}
+.kachel-rolle{color:var(--akzent);font-weight:600;font-size:.85rem;line-height:1.25}
+.kachel-ort{color:var(--leise);font-size:.74rem;margin-top:4px}
+
+dialog#profil{width:min(760px,100vw);max-width:100vw;max-height:min(92vh,100dvh);padding:0;border:0;border-radius:24px;
+  background:var(--flaeche);color:var(--text);box-shadow:0 24px 80px rgba(0,0,0,.28);overflow:hidden}
+dialog#profil::backdrop{background:rgba(20,14,8,.45);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+dialog#profil[open]{display:flex;flex-direction:column;animation:auf .22s ease-out}
+@keyframes auf{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}
+.p-leiste{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--linie)}
+.p-leiste button{width:40px;height:40px;border-radius:50%;border:0;background:var(--akzent-hell);color:var(--akzent);display:grid;place-items:center;cursor:pointer}
+.p-leiste button:hover{background:var(--akzent);color:var(--auf-akzent)}
+#profil-zaehler{flex:1;text-align:center;color:var(--leise);font-size:.85rem;font-weight:600}
+#profil-inhalt{overflow-y:auto;padding:0 0 28px;-webkit-overflow-scrolling:touch}
+.p-kopf{display:flex;gap:22px;align-items:center;padding:28px 28px 22px;
+  background:linear-gradient(160deg,var(--akzent-hell),color-mix(in srgb,var(--akzent-2) 22%,var(--flaeche)))}
+.p-avatar{width:148px;height:148px;border-radius:50%;flex:none;box-shadow:0 8px 28px rgba(0,0,0,.12)}
+.p-titel h3{margin:0;font-size:1.75rem;line-height:1.1;letter-spacing:-.02em}
+.p-rolle{margin:4px 0 10px;color:var(--akzent);font-weight:700;font-size:1.05rem}
+.p-ort,.p-live{margin:4px 0 0;display:flex;align-items:flex-start;gap:6px;color:var(--leise);font-size:.85rem;line-height:1.35}
+.p-live{flex-wrap:wrap}
+.p-ort svg.i{margin-top:1px}
+.p-ort svg.i{width:16px;height:16px}
+.p-live a{color:var(--akzent);font-weight:600;text-decoration:none;margin-left:6px}
+.p-identitaet{margin:22px 28px 0;font-size:1.02rem;line-height:1.6}
+.p-raster{display:grid;grid-template-columns:1fr 1fr;gap:0 28px}
+.p-abschnitt{margin:22px 28px 0}
+.p-raster .p-abschnitt+.p-abschnitt{margin-left:0}
+.p-abschnitt h4{margin:0 0 10px;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:var(--leise);font-weight:700}
+.punkte{margin:0;padding:0;list-style:none}
+.punkte li{position:relative;padding:0 0 8px 18px;font-size:.92rem;line-height:1.45}
+.punkte li::before{content:"";position:absolute;left:2px;top:.55em;width:7px;height:7px;border-radius:50%;background:var(--akzent-2)}
+.skills{margin:0;padding:0;list-style:none;display:grid;gap:8px}
+.skills li{padding:10px 12px;border-radius:12px;background:var(--flaeche-2);border:1px solid var(--linie);font-size:.88rem;line-height:1.4}
+.skills li b{display:block;font-weight:650}
+.skills li span{color:var(--leise)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:6px 12px;border-radius:999px;background:var(--akzent-hell);color:var(--akzent);font-size:.84rem;font-weight:600}
+.rechte{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.recht{padding:12px 14px;border-radius:14px;border:1px solid var(--linie);background:var(--flaeche-2)}
+.recht-kopf{display:flex;align-items:center;gap:8px;margin-bottom:6px;color:var(--akzent)}
+.recht-kopf svg.i{width:18px;height:18px}
+.recht-kopf b{font-size:.88rem}
+.recht.freigabe{border-color:color-mix(in srgb,var(--akzent) 35%,transparent)}
+.recht ul{margin:0;padding-left:18px;font-size:.86rem;line-height:1.45}
+.recht .leer{margin:0;color:var(--leise);font-size:.86rem}
+.p-quelle{margin:24px 28px 0;color:var(--leise);font-size:.75rem}
+@media (max-width:640px){
+  dialog#profil{width:100vw;height:100dvh;max-height:100dvh;border-radius:0}
+  .p-kopf{flex-direction:column;text-align:center;padding:24px 20px 20px}
+  .p-ort,.p-live{justify-content:center}
+  .p-avatar{width:132px;height:132px}
+  .p-raster,.rechte{grid-template-columns:1fr}
+  .p-identitaet,.p-abschnitt,.p-quelle{margin-left:20px;margin-right:20px}
+  .p-raster .p-abschnitt+.p-abschnitt{margin-left:20px}
+  .galerie{grid-template-columns:repeat(2,1fr)}
+  .kachel .avatar{width:88px;height:88px}
+}
+

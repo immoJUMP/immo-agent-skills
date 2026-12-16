@@ -2264,10 +2264,11 @@ def team_profile(defs: dict) -> list:
                                  "schlaegt_vor": list(dict.fromkeys(_pfad_text(x, slug) for x in _liste(r.get("vorschlagen")))),
                                  "nach_freigabe": nach, "darf_selbst": selbst},
                       "quelle": "Wissens-Repo: agent.yaml, rolle.md, rechte.yaml, skills/"})
-            try:
-                p["identitaet"] = _absatz((a / "rolle.md").read_text(encoding="utf-8")) or p["identitaet"]
-            except OSError:
-                pass
+            if not p["identitaet"]:  # Steckbrief (dritte Person, fuer Menschen) vor rolle.md (an den Agenten gerichtet)
+                try:
+                    p["identitaet"] = _absatz((a / "rolle.md").read_text(encoding="utf-8"))
+                except OSError:
+                    pass
         if p["rolle"]:
             profile.append(p)
     return profile

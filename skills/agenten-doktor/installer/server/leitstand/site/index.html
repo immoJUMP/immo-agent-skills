@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Leitstand">
 <link rel="manifest" href="/manifest.json">
-<link rel="stylesheet" href="/app.css?v=8">
+<link rel="stylesheet" href="/app.css?v=9">
 <link rel="stylesheet" href="/marke.css?v=6">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
@@ -59,6 +59,15 @@
   <button id="tab-system" class="tab" data-seite="system"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>System</button>
 </nav>
 
+<dialog id="profil" aria-label="Profil">
+  <div class="p-leiste">
+    <button id="profil-zurueck" type="button" aria-label="Vorheriger Agent"></button>
+    <span id="profil-zaehler"></span>
+    <button id="profil-weiter" type="button" aria-label="Nächster Agent"></button>
+    <button id="profil-zu" type="button" aria-label="Schließen"></button>
+  </div>
+  <div id="profil-inhalt"></div>
+</dialog>
 <template id="vorlage-karte">
   <article class="karte">
     <div class="karte-kopf">
@@ -90,6 +99,6 @@
 </template>
 
 <div id="meldung" class="meldung" role="status" hidden></div>
-<script src="/app.js?v=8"></script>
+<script src="/app.js?v=9"></script>
 </body>
 </html>

@@ -587,65 +587,146 @@ function zeichnen() {
 }
 
 // Team: Profile aller Agenten (vom Doktor aus dem Wissens-Repo erzeugt). Nur lesen, nichts bearbeiten.
+// Galerie mit Bild, Name und Rolle; ein Klick oeffnet das Profil, darin blaettern mit Pfeilen, Wischen und Tastatur.
 let profile = null;
+let profilIndex = -1;
+const TEAM_ICON = {
+  links: '<path d="m15 18-6-6 6-6"/>', rechts: '<path d="m9 18 6-6-6-6"/>', zu: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  liest: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  vorschlag: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
+  freigabe: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  selbst: '<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+  server: '<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/>',
+  mac: '<rect width="18" height="12" x="3" y="4" rx="2"/><path d="M2 20h20"/>',
+};
+const teamSvg = (n, k = "i") => `<svg class="${k}" viewBox="0 0 24 24" aria-hidden="true">${TEAM_ICON[n]}</svg>`;
 function knoten(tag, klasse, text) {
   const e = document.createElement(tag); if (klasse) e.className = klasse; if (text != null) e.textContent = text; return e;
 }
-function teamZeichnen() {
-  const team = $("#team"); team.textContent = ""; team.className = "profile";
-  const live = Object.fromEntries(((lage && lage.team) || []).map(t => [t.slug, t]));
-  profile.forEach(p => {
-    const karte = knoten("article", "profil" + (p.wo === "server" ? " server" : ""));
-    const kopf = knoten("div", "profil-kopf");
-    if (p.bild) { const b = knoten("img", "avatar"); b.src = p.bild; b.alt = ""; b.loading = "lazy"; kopf.append(b); }
-    const t = knoten("div", "profil-titel");
-    t.append(knoten("h3", "", [p.name, p.nachname].filter(Boolean).join(" ")), knoten("p", "rolle", p.rolle));
-    const ort = knoten("p", "ort");
-    ort.append(knoten("span", "wo " + p.wo, p.wo === "server" ? "Server" : "Claude"), document.createTextNode(" " + (p.wo_text || "")));
-    t.append(ort);
-    const l = live[p.slug];
-    if (l && lage) {
-      const offen = lage.offen.filter(k => k.agent === p.slug).length;
-      const z = knoten("p", "live", (offen ? `${offen} offen · ` : "") + (l.letzte ? `aktiv ${alter(l.letzte)}` : "noch keine Meldung") + " · ");
-      const a = knoten("a", "", "Chat"); a.target = "_blank"; a.rel = "noopener";
-      a.href = lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(l.raum)}` : "#"; z.append(a); t.append(z);
-    }
-    kopf.append(t); karte.append(kopf);
-    if (p.identitaet) karte.append(knoten("p", "identitaet", p.identitaet));
-    const mehr = knoten("details", "mehr");
-    const sum = knoten("summary"); sum.append(knoten("span", "", "Prinzipien, Skills und Rechte"));
-    sum.insertAdjacentHTML("beforeend", '<svg class="i" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
-    mehr.append(sum);
-    const block = (titel, eintraege) => {
-      if (!eintraege || !eintraege.length) return;
-      mehr.append(knoten("h4", "", titel));
-      const ul = knoten("ul");
-      eintraege.forEach(e => {
-        const li = knoten("li");
-        if (typeof e === "string") li.textContent = e;
-        else { li.append(knoten("b", "", e.name)); if (e.text) li.append(document.createTextNode(": " + e.text)); }
-        ul.append(li);
-      });
-      mehr.append(ul);
-    };
-    block("Prinzipien", p.prinzipien);
-    block("Skills", p.skills);
-    block("Werkzeuge", p.werkzeuge);
-    const r = p.rechte || {};
-    block("Liest", r.liest); block("Schlägt vor", r.schlaegt_vor);
-    block("Darf nach Freigabe im Leitstand", r.nach_freigabe); block("Tut heute selbst", r.darf_selbst);
-    if (p.quelle) mehr.append(knoten("p", "fuss", "Quelle: " + p.quelle));
-    karte.append(mehr);
-    team.append(karte);
-  });
+function bild(p, klasse) {
+  if (p.bild) { const b = knoten("img", klasse); b.src = p.bild; b.alt = ""; b.decoding = "async"; return b; }
+  const b = knoten("div", klasse + " ohne", p.name.slice(0, 1)); return b;
 }
+function liveInfo(p) {
+  const l = lage && (lage.team || []).find(t => t.slug === p.slug);
+  if (!l) return null;
+  const offen = lage.offen.filter(k => k.agent === p.slug).length;
+  return { offen, text: (offen ? `${offen} offen · ` : "") + (l.letzte ? `aktiv ${alter(l.letzte)}` : "noch keine Meldung"),
+    chat: lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(l.raum)}` : "" };
+}
+function teamZeichnen() {
+  const team = $("#team"); team.textContent = ""; team.className = "galerie";
+  profile.forEach((p, i) => {
+    const k = knoten("button", "kachel" + (p.wo === "server" ? " server" : "")); k.type = "button";
+    k.setAttribute("aria-label", `${p.name}, ${p.rolle}: Profil öffnen`);
+    const rahmen = knoten("div", "kachel-bild"); rahmen.append(bild(p, "avatar"));
+    if (p.wo === "server") rahmen.append(knoten("span", "punkt"));
+    k.append(rahmen, knoten("b", "kachel-name", p.name), knoten("span", "kachel-rolle", p.rolle));
+    const l = liveInfo(p);
+    k.append(knoten("span", "kachel-ort", p.wo === "server" ? (l ? l.text : "Server") : "Claude auf dem Agenten-Mac"));
+    k.onclick = () => profilOeffnen(i);
+    team.append(k);
+  });
+  if (profilIndex >= 0) profilZeichnen();
+}
+function abschnitt(ziel, titel, eintraege, art = "liste") {
+  if (!eintraege || !eintraege.length) return;
+  const s = knoten("section", "p-abschnitt"); s.append(knoten("h4", "", titel));
+  if (art === "chips") {
+    const c = knoten("div", "chips"); eintraege.forEach(e => c.append(knoten("span", "chip", e))); s.append(c);
+  } else {
+    const ul = knoten("ul", art === "skills" ? "skills" : "punkte");
+    eintraege.forEach(e => {
+      const li = knoten("li");
+      if (typeof e === "string") li.textContent = e;
+      else { li.append(knoten("b", "", e.name)); if (e.text) li.append(knoten("span", "", e.text)); }
+      ul.append(li);
+    });
+    s.append(ul);
+  }
+  ziel.append(s);
+}
+function profilZeichnen() {
+  const p = profile[profilIndex]; if (!p) return;
+  const d = $("#profil");
+  const inhalt = $("#profil-inhalt"); inhalt.textContent = ""; inhalt.scrollTop = 0;
+  const kopf = knoten("header", "p-kopf");
+  kopf.append(bild(p, "p-avatar"));
+  const t = knoten("div", "p-titel");
+  t.append(knoten("h3", "", [p.name, p.nachname].filter(Boolean).join(" ")), knoten("p", "p-rolle", p.rolle));
+  const ort = knoten("p", "p-ort"); ort.innerHTML = teamSvg(p.wo === "server" ? "server" : "mac");
+  ort.append(knoten("span", "", p.wo_text || (p.wo === "server" ? "Server" : "Claude auf dem Agenten-Mac")));
+  t.append(ort);
+  const l = liveInfo(p);
+  if (l) {
+    const z = knoten("p", "p-live", l.text);
+    if (l.chat) { const a = knoten("a", "", "Im Chat öffnen"); a.href = l.chat; a.target = "_blank"; a.rel = "noopener"; z.append(a); }
+    t.append(z);
+  }
+  kopf.append(t); inhalt.append(kopf);
+  if (p.identitaet) inhalt.append(knoten("p", "p-identitaet", p.identitaet));
+  const raster = knoten("div", "p-raster");
+  abschnitt(raster, "Prinzipien", p.prinzipien);
+  abschnitt(raster, "Skills", p.skills, "skills");
+  inhalt.append(raster);
+  abschnitt(inhalt, "Werkzeuge", p.werkzeuge, "chips");
+  const r = p.rechte || {};
+  const rechte = knoten("section", "p-abschnitt"); rechte.append(knoten("h4", "", "Rechte"));
+  const rr = knoten("div", "rechte");
+  [["liest", "Liest", r.liest], ["vorschlag", "Schlägt vor", r.schlaegt_vor],
+   ["freigabe", "Nach deiner Freigabe", r.nach_freigabe], ["selbst", "Tut heute selbst", r.darf_selbst]].forEach(([ic, titel, liste]) => {
+    const box = knoten("div", "recht " + ic);
+    const h = knoten("div", "recht-kopf"); h.innerHTML = teamSvg(ic); h.append(knoten("b", "", titel)); box.append(h);
+    if (liste && liste.length) { const ul = knoten("ul"); liste.forEach(x => ul.append(knoten("li", "", x))); box.append(ul); }
+    else box.append(knoten("p", "leer", "nichts"));
+    rr.append(box);
+  });
+  rechte.append(rr); inhalt.append(rechte);
+  if (p.quelle) inhalt.append(knoten("p", "p-quelle", "Quelle: " + p.quelle));
+  $("#profil-zaehler").textContent = `${profilIndex + 1} von ${profile.length}`;
+  if (!d.open) d.showModal();
+}
+function profilOeffnen(i) {
+  profilIndex = (i + profile.length) % profile.length;
+  history.replaceState(null, "", "#team/" + profile[profilIndex].slug);
+  profilZeichnen();
+}
+function profilSchliessen() {
+  profilIndex = -1; const d = $("#profil"); if (d.open) d.close();
+  history.replaceState(null, "", "#team");
+}
+(function profilSteuerung() {
+  const d = $("#profil"); if (!d) return;
+  $("#profil-zurueck").innerHTML = teamSvg("links"); $("#profil-weiter").innerHTML = teamSvg("rechts"); $("#profil-zu").innerHTML = teamSvg("zu");
+  $("#profil-zurueck").onclick = () => profilOeffnen(profilIndex - 1);
+  $("#profil-weiter").onclick = () => profilOeffnen(profilIndex + 1);
+  $("#profil-zu").onclick = profilSchliessen;
+  d.addEventListener("cancel", e => { e.preventDefault(); profilSchliessen(); });
+  d.addEventListener("click", e => { if (e.target === d) profilSchliessen(); });
+  document.addEventListener("keydown", e => {
+    if (!d.open) return;
+    if (e.key === "ArrowLeft") profilOeffnen(profilIndex - 1);
+    if (e.key === "ArrowRight") profilOeffnen(profilIndex + 1);
+  });
+  let x0 = null, y0 = null;
+  d.addEventListener("touchstart", e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+  d.addEventListener("touchend", e => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0; x0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 1.5 * Math.abs(dy)) profilOeffnen(profilIndex + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+})();
 async function teamLaden() {
   try {
     const r = await fetch("/api/team", { credentials: "same-origin", cache: "no-store" });
     if (!r.ok) return;
     const d = await r.json();
     profile = d.agenten || [];
-    if (profile.length) teamZeichnen();
+    if (!profile.length) return;
+    teamZeichnen();
+    const m = location.hash.match(/^#team\/([a-z0-9-]+)$/);
+    const i = m ? profile.findIndex(p => p.slug === m[1]) : -1;
+    if (i >= 0) profilOeffnen(i);
   } catch (e) { /* ohne Profile bleibt die einfache Liste */ }
 }
 
@@ -673,7 +754,7 @@ $("#neu").onclick = () => laden(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) laden(); });
 laden();
 teamLaden();
-if (location.hash === "#team") { const t = $("#tab-team"); if (t) t.click(); }
+if (location.hash.startsWith("#team")) { const t = $("#tab-team"); if (t) t.click(); }
 setInterval(() => { if (!document.hidden) laden(); }, 30000);
 
 // Anzeigename einer Kennung aus benutzer.json im Leitstand.
