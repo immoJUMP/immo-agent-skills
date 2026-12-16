@@ -2434,6 +2434,8 @@ def rc_auftritt(rc, defs: dict, rci: dict, texte: dict, z: dict) -> None:
         if s != 200 or not d.get("success"):
             continue
         r = d["room"]
+        if r.get("archived"):  # archivierte Raeume bleiben, wie sie sind
+            continue
         art = "groups" if r.get("t") == "p" else "channels"
         if t["thema"] and (r.get("topic") or "") != t["thema"]:
             rc.api("POST", f"{art}.setTopic", {"roomId": r["_id"], "topic": t["thema"]})
