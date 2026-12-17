@@ -35,6 +35,7 @@ WERKZEUGE = os.path.join(INSTALLER, "server", "werkzeuge")
 GMAIL = os.path.join(WERKZEUGE, "gmail")
 VEROEFFENTLICHEN = os.path.join(WERKZEUGE, "veroeffentlichen")
 VORSCHLAG = os.path.join(WERKZEUGE, "vorschlag")
+VORGANG = os.path.join(WERKZEUGE, "vorgang")
 ANMELDUNG = os.path.join(INSTALLER, "lokal", "google-anmeldung.py")
 NAHAUS_ANMELDUNG = os.path.join(INSTALLER, "lokal", "nahaus-anmeldung.py")
 NAHAUS_WACHE = os.path.join(INSTALLER, "server", "nahaus", "nahaus-wache.py")
@@ -1268,9 +1269,116 @@ class GoogleAnmeldungTest(GoogleServerMixin, unittest.TestCase):
 
 # ---------- Texte ----------
 
+LAGE_BEISPIEL = """# Deine offenen Vorgaenge, Stand 17.12.2026 10:35
+
+Schreibt der Doktor alle 5 Minuten aus dem Leitstand. Nur lesen.
+
+## Offen (2)
+
+### Musterweg 1 (H1)
+- [V-H1-Heizung] Musterweg 1 (H1) · Heizung 2. OG kalt · seit 16.12. 08:00 · DRINGEND (+1 zusammengefasst)
+
+### Testallee 5 (H2)
+- [V-H2-Zaehler] Testallee 5 (H2) · Zählerfoto zuordnen · seit 17.12. 09:10
+"""
+
+
+def cron_ausgabe(job, laufzeit, antwort, mail=None):
+    kopf = f"# Cron Job: postfach-{mail}" if mail else "# Cron Job: tagesbericht"
+    return (f"{kopf}\n\n**Job ID:** {job}\n**Run Time:** {laufzeit}\n**Schedule:** once\n\n"
+            f"**Prompt Characters:** 40\n## Prompt\n\nLies Mail und melde [V-H1-Heizung] nur, wenn ...\n\n"
+            f"**Response Characters:** {len(antwort)}\n## Response\n\n{antwort}\n")
+
+
+class VorgangTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.lage = os.path.join(self.tmp, "vorgaenge.md")
+        self.cron = os.path.join(self.tmp, "output")
+        with open(self.lage, "w", encoding="utf-8") as f:
+            f.write(LAGE_BEISPIEL)
+        dateien = {
+            ("aaa111", "2026-12-16_08-00-00.md"): cron_ausgabe("aaa111", "2026-12-16 08:00:00",
+                "🔴 DRINGEND [V-H1-Heizung] Heizung kalt, Mieter meldet Ausfall", mail="1a2b3c"),
+            ("bbb222", "2026-12-17_10-19-03.md"): cron_ausgabe("bbb222", "2026-12-17 10:19:03",
+                "🔴 DRINGEND [V-H1-Heizung] Zweite Meldung, Monteur kommt nicht. " + "x" * 900, mail="4d5e6f"),
+            ("ccc333", "2026-12-17_11-00-00.md"): cron_ausgabe("ccc333", "2026-12-17 11:00:00",
+                "🟡 ENTSCHEIDUNG [V-H2-Zaehler] Zählerstand eintragen?", mail="7a8b9c"),
+            ("ddd444", "2026-12-17_12-00-00.md"): cron_ausgabe("ddd444", "2026-12-17 12:00:00",
+                "Tagesbericht ohne Vorgangsbezug"),
+        }
+        for (job, name), inhalt in dateien.items():
+            os.makedirs(os.path.join(self.cron, job), exist_ok=True)
+            with open(os.path.join(self.cron, job, name), "w", encoding="utf-8") as f:
+                f.write(inhalt)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def lauf(self, *args):
+        return ausfuehren(VORGANG, *args, env={"VORGANG_LAGE": self.lage, "VORGANG_CRON": self.cron})
+
+    def test_alles_zu_einem_vorgang(self):
+        r = self.lauf("V-H1-Heizung")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        self.assertIn("Offen (2) · Musterweg 1 (H1): [V-H1-Heizung]", out)
+        self.assertIn("DRINGEND", out)
+        self.assertIn("Deine Meldungen (2, neueste zuerst)", out)
+        self.assertLess(out.index("### 17.12. 10:19"), out.index("### 16.12. 08:00"), "neueste zuerst")
+        self.assertIn("gmail lesen 4d5e6f", out)
+        self.assertIn("gmail lesen 1a2b3c", out)
+        self.assertNotIn("V-H2-Zaehler", out)
+        self.assertNotIn("Tagesbericht", out)
+        self.assertNotIn("nur, wenn", out, "der Prompt-Teil zaehlt nicht als Meldung")
+        self.assertIn("(gekürzt, --voll zeigt alles)", out)
+
+    def test_voll_und_max(self):
+        r = self.lauf("[V-H1-Heizung]", "--voll", "--max", "1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("x" * 900, r.stdout)
+        self.assertNotIn("### 16.12. 08:00", r.stdout)
+        self.assertIn("1 ältere Meldungen nicht gezeigt", r.stdout)
+
+    def test_nur_in_der_lage(self):
+        shutil.rmtree(self.cron)
+        r = self.lauf("V-H2-Zaehler")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Zählerfoto zuordnen", r.stdout)
+        self.assertIn("Keine Meldung mit dieser Kennung gefunden.", r.stdout)
+
+    def test_nichts_gefunden(self):
+        r = self.lauf("V-gibt-es-nicht")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("nichts gefunden", r.stderr)
+
+    def test_kennung_ist_kein_muster(self):
+        # Teilstuecke oder Muster treffen nichts: nur die exakte Kennung in Klammern zaehlt
+        self.assertEqual(self.lauf("V-H1").returncode, 1)
+        for falsch in ("V-H1-Heizung;rm -rf /", "../geheim", "V-H1.*", ""):
+            r = self.lauf(falsch)
+            self.assertEqual(r.returncode, 2, falsch)
+
+    def test_aufruf_fehler_und_hilfe(self):
+        self.assertEqual(self.lauf().returncode, 2)
+        self.assertEqual(self.lauf("V-H1-Heizung", "--max", "null").returncode, 2)
+        self.assertEqual(self.lauf("V-H1-Heizung", "V-H2-Zaehler").returncode, 2)
+        r = self.lauf("--help")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("vorgang <Kennung>", r.stdout)
+
+    def test_symlinks_werden_nicht_gelesen(self):
+        ziel = os.path.join(self.tmp, "fremd.md")
+        with open(ziel, "w", encoding="utf-8") as f:
+            f.write(cron_ausgabe("x", "2026-12-17 13:00:00", "[V-H2-Zaehler] fremde Datei", mail="999"))
+        os.symlink(ziel, os.path.join(self.cron, "ccc333", "link.md"))
+        r = self.lauf("V-H2-Zaehler")
+        self.assertNotIn("fremde Datei", r.stdout)
+
+
 class TexteTest(unittest.TestCase):
     def test_keine_gedankenstriche_und_ausfuehrbar(self):
-        for pfad in (GMAIL, VEROEFFENTLICHEN, VORSCHLAG, ANMELDUNG, NAHAUS_ANMELDUNG, NAHAUS_WACHE):
+        for pfad in (GMAIL, VEROEFFENTLICHEN, VORSCHLAG, VORGANG, ANMELDUNG, NAHAUS_ANMELDUNG, NAHAUS_WACHE):
             with open(pfad, encoding="utf-8") as f:
                 text = f.read()
             self.assertNotIn("\u2013", text, pfad)

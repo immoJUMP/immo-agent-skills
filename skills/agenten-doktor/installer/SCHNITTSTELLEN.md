@@ -40,7 +40,7 @@ Gemountet sind nur seine eigenen Ordner:
 | `daten/agenten/<slug>/fallbuch` | `/opt/data/fallbuch` | rw |
 | `daten/agenten/<slug>/arbeit` | `/opt/data/arbeit` | rw |
 | `daten/agenten/<slug>/skills-repo` | `/opt/data/skills/eigene` | ro |
-| `installer/werkzeuge/<tool>` | `/usr/local/bin/<tool>` | ro: `veroeffentlichen` und `vorschlag` immer, `gmail` nur mit Werkzeug gmail |
+| `installer/werkzeuge/<tool>` | `/usr/local/bin/<tool>` | ro: `veroeffentlichen`, `vorschlag` und `vorgang` immer, `gmail` nur mit Werkzeug gmail |
 
 Kein Agent sieht den GitHub-Token, den Google-Token, das Docker-Socket, `geheim/` oder die Ordner
 anderer Agenten. Kurt kennt den Telegram-Bot-Token, Agenten mit API-Zugang ihren API-Schlüssel.
@@ -97,6 +97,17 @@ veroeffentlichen <datei> [zielname]
 Lädt eine Datei per WebDAV-PUT nach `http://dateien:8081/<AGENT_SLUG>/<zielname>` und gibt
 den Leselink `https://dash.<DOMAIN>/<AGENT_SLUG>/<zielname>` aus (Basic-Auth geschützt).
 Umgebung: `AGENT_SLUG`, `DASH_BASIS_URL`, `WEBDAV_ZUGANG` (eigener Zugang, gilt nur für den eigenen Ordner).
+
+### vorgang (alle Agenten, nur lesen)
+```
+vorgang <Kennung> [--max 10] [--voll]
+```
+Fasst einen Vorgang in einem Aufruf zusammen: Eintrag in `/opt/data/lage/vorgaenge.md` (Haus, Titel,
+seit wann, dringend) und alle eigenen Meldungen mit `[<Kennung>]` aus `/opt/data/cron/output/*/*.md`
+(Abschnitt `## Response`), neueste zuerst, je Meldung Zeit und Mail-ID aus dem Jobnamen `postfach-<id>`,
+dazu `gmail lesen <id>` je Mail. Texte gekürzt auf 700 Zeichen, `--voll` ungekürzt. Schreibt nichts,
+kein Netz. Exit 0 gefunden, 1 nichts gefunden, 2 falscher Aufruf. Für Tests: `VORGANG_LAGE`, `VORGANG_CRON`.
+Zweck: Rückfragen zu einer eigenen Meldung („mehr Infos dazu“) ohne mehrere Suchrunden beantworten.
 
 ### Postfach-Wache (Dienst `postfach`, Port 8090, nur im Netz `agenten`)
 Haelt den Google-Refresh-Token, **kein Agent bekommt ihn**. Jeder Agent mit Werkzeug gmail bekommt

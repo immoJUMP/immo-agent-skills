@@ -36,6 +36,7 @@ BEFEHLE = {
     "drive": "📁 Sehe in der Ablage nach …",
     "vorschlag": "📝 Schreibe einen Vorschlag …",
     "veroeffentlichen": "📊 Stelle ein Dashboard bereit …",
+    "vorgang": "🗂️ Lese Unterlagen …",
     "sleep": "⏳ Warte kurz …",
 }
 UNTERBEFEHLE = {

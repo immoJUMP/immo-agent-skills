@@ -1061,8 +1061,8 @@ def compose_agenten_schreiben(defs: dict, k: dict) -> None:
             f"{p['skills']}:/opt/data/skills/eigene:ro",
         ]
         # drive nutzt den PDF-Leser aus gmail; ohne POSTFACH_TOKEN kommt gmail selbst nicht ans Postfach
-        for w in ("veroeffentlichen", "vorschlag", "gmail", "drive", "kalender"):
-            if (w in werkzeuge or w in ("veroeffentlichen", "vorschlag") or (w == "gmail" and "drive" in werkzeuge)) \
+        for w in ("veroeffentlichen", "vorschlag", "vorgang", "gmail", "drive", "kalender"):
+            if (w in werkzeuge or w in ("veroeffentlichen", "vorschlag", "vorgang") or (w == "gmail" and "drive" in werkzeuge)) \
                     and (INST / "werkzeuge" / w).exists():
                 vol.append(f"{INST / 'werkzeuge' / w}:/usr/local/bin/{w}:ro")
         # Lage-Dateien (doktor wiedervorlagen, alle 5 Min.), nur lesen: vorgaenge.md fuer jeden Agenten,
