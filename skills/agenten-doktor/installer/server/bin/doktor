@@ -2226,10 +2226,32 @@ def rocketchat_einrichten(k: dict, defs: dict) -> dict:
 # Server-Agenten: Identitaet aus rolle.md, Skills, Werkzeuge und Rechte aus agent.yaml und rechte.yaml; der Steckbrief
 # liefert nur Nachname und Prinzipien. Agenten, die noch nicht umgezogen sind (wo: claude), stehen ganz im Steckbrief.
 # Ein Fakt, ein Ort: Der Leitstand zeigt nur, was hier erzeugt wird, und kann nichts bearbeiten.
-WERKZEUG_TEXT = {"gmail": "Postfach (über die Postfach-Wache)", "nahaus": "Nahaus (über die Nahaus-Wache)",
-                 "nahaus-browser": "Nahaus-Weboberfläche (über die Browser-Wache)", "drive": "Google Drive (freigegebene Ordner)",
-                 "kalender": "Google-Kalender", "veroeffentlichen": "Dashboards", "vorschlag": "Vorschläge für Wissen und Regeln",
-                 "fallbuch": "Fallbuch", "mietjump": "MietJUMP", "telegram": "Telegram (nur der Eigentümer)"}
+# Werkzeuge in Klartext fuer Menschen: was der Agent damit tut, keine internen Dienstnamen (Wache, Weiche).
+WERKZEUG_TEXT = {"drive": "Google Drive (nur lesen, freigegebene Ordner)", "veroeffentlichen": "Dashboards veröffentlichen",
+                 "vorschlag": "Vorschläge für Wissen und Regeln", "fallbuch": "Fallbuch", "mietjump": "MietJUMP",
+                 "browser": "Browser", "telegram": "Telegram (nur der Eigentümer)"}
+POSTFACH_ANZEIGE = re.compile(r"^[a-z0-9._+-]{1,40}@[a-z0-9.-]{0,60}$")
+
+
+def werkzeug_text(w: str, d: dict, r: dict) -> str:
+    """Ein Werkzeug aus agent.yaml als Satz fuer das Team des Kunden, mit dem, was ohne Freigabe geht und was nicht.
+    agent.yaml postfach (z. B. "verwaltung@") nennt das Postfach; ohne Feld steht nur "Postfach"."""
+    if w == "gmail":
+        adr = str(d.get("postfach") or "").strip().lower()
+        name = f"Postfach {adr}" if POSTFACH_ANZEIGE.match(adr) else "Postfach"
+        if d.get("postfach_entwuerfe") is False:
+            return f"{name} (lesen und sortieren; keine Antwortentwürfe)"
+        return f"{name} (lesen; senden nur nach Freigabe)"
+    if w == "nahaus":
+        return "Nahaus (lesen; ändern nur nach Freigabe)" if r.get("nahaus_schreiben") else "Nahaus (nur lesen)"
+    if w == "nahaus-browser":
+        return "Nahaus im Browser (lesen; Schritte nur nach Freigabe)"
+    if w == "kalender":
+        return "Google-Kalender (lesen; Termine nur nach Freigabe)" if "kalender-vorschlagen" in (r.get("google") or []) \
+            else "Google-Kalender (nur lesen)"
+    return WERKZEUG_TEXT.get(w, w)
+
+
 PFAD_TEXT = [("geschaeftsfuehrung/", "Geschäftsführung (Ziele, Finanzen, Strategie)"), ("betrieb/", "Betriebslogbuch"),
              ("team/objekte", "Objektdaten"), ("team/", "Team-Wissen und Objekte"), ("agenten/*", "Definitionen aller Agenten")]
 SLUG_OK = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
@@ -2271,6 +2293,116 @@ def _liste(x) -> list:
     return [str(i).strip() for i in (x or []) if str(i).strip()][:12] if isinstance(x, list) else []
 
 
+def _anzeige_name(slug: str) -> str:
+    """Ordner- oder Routinenname als Anzeige: "tagesueberblick" -> "Tagesüberblick"."""
+    name = slug.replace("-", " ").replace("_", " ").capitalize()
+    for alt, neu in (("oeffentlich", "öffentlich"), ("ueberblick", "überblick"), ("pruef", "prüf"), ("aender", "änder"),
+                     ("fuehr", "führ"), ("gaenge", "gänge"), ("taeglich", "täglich")):
+        name = name.replace(alt, neu)
+    return name
+
+
+WOCHENTAGE = {"0": "sonntags", "1": "montags", "2": "dienstags", "3": "mittwochs", "4": "donnerstags", "5": "freitags",
+              "6": "samstags", "7": "sonntags", "1-5": "werktags", "mon-fri": "werktags", "*": "täglich"}
+
+
+def zeitplan_text(z: str) -> str:
+    """Cron-Ausdruck einer Routine als Satz ("0 18 * * *" -> "täglich 18:00"). Was nicht einfach ist, bleibt roh."""
+    teile = str(z or "").split()
+    if len(teile) != 5:
+        return f"Zeitplan {z}".strip()
+    mi, st, tag, mon, wt = teile
+    if not (mi.isdigit() and re.fullmatch(r"\d{1,2}(,\d{1,2})*", st) and mon == "*"):
+        return f"Zeitplan {z}"
+    uhr = ", ".join(f"{int(h):02d}:{int(mi):02d}" for h in st.split(","))
+    if tag == "*" and wt.lower() in WOCHENTAGE:
+        return f"{WOCHENTAGE[wt.lower()]} {uhr}"
+    if tag.isdigit() and wt == "*":
+        return f"monatlich am {int(tag)}. um {uhr}"
+    return f"Zeitplan {z}"
+
+
+def regeln_lesen(datei: Path) -> list:
+    """regeln.md als Abschnitte fuer den Leitstand: [{titel, bloecke: [{liste: [...]} | {text: ...}]}].
+    Nur Text, kein HTML: der Leitstand setzt alles per textContent. Text vor dem ersten ## heisst "Grundsatz"."""
+    try:
+        roh = datei.read_text(encoding="utf-8")[:60_000]
+    except OSError:
+        return []
+    abschnitte, akt = [], {"titel": "Grundsatz", "bloecke": []}
+    absatz, liste = [], None
+
+    def zu():
+        nonlocal absatz, liste
+        if absatz:
+            akt["bloecke"].append({"text": " ".join(absatz)[:1500]})
+        if liste:
+            akt["bloecke"].append({"liste": [x[:1500] for x in liste[:40]]})
+        absatz, liste = [], None
+    for zeile in roh.splitlines():
+        z = zeile.replace("**", "").rstrip()
+        if z.startswith("# "):
+            continue
+        m = re.match(r"^#{2,4}\s+(.+)$", z)
+        if m:
+            zu()
+            if akt["bloecke"]:
+                abschnitte.append(akt)
+            akt = {"titel": m.group(1).strip()[:120], "bloecke": []}
+            continue
+        m = re.match(r"^\s{0,3}(?:[-*]|\d+\.)\s+(.+)$", z)
+        if m:
+            if absatz:
+                zu()
+            liste = (liste or []) + [m.group(1).strip()]
+        elif not z.strip():
+            zu()
+        elif liste:  # eingerueckte Fortsetzung eines Punkts
+            liste[-1] += " " + z.strip()
+        else:
+            absatz.append(z.strip())
+    zu()
+    if akt["bloecke"]:
+        abschnitte.append(akt)
+    for a_ in abschnitte:  # Abschnitte, die vor allem Befehle fuer den Agenten sind, zeigt der Leitstand hinten als technisch
+        text = " ".join(b_.get("text", "") + " ".join(b_.get("liste", [])) for b_ in a_["bloecke"])
+        code = sum(len(x) for x in re.findall(r"`([^`]*)`", text))
+        a_["technik"] = bool(text) and code / len(text) > 0.3
+    return sorted(abschnitte, key=lambda a_: a_["technik"])[:30]
+
+
+def ablaeufe_fuer(name: str, liste: dict) -> list:
+    """Ablaeufe aus der Prozessliste, deren Feld agent diesen Agenten nennt (ganzes Wort: "Otto und 6 weitere, Anna"
+    gehoert Otto und Anna, "Anna (Mac)" auch Anna, "Annabell" nicht; der Ort steht daneben)."""
+    st, orte, aus = liste.get("status_texte") or {}, liste.get("orte") or {}, []
+    for p in liste.get("prozesse") or []:
+        if name and name in re.findall(r"[A-Za-zÄÖÜäöüß]+", p.get("agent") or ""):
+            aus.append({"id": p["id"], "name": p["name"], "status": p["status"], "status_text": st.get(p["status"], p["status"]),
+                        "verantwortlich": p["verantwortlich"] or "offen", "agent": p["agent"], "wo": orte.get(p["wo"], "")})
+    return aus
+
+
+def arbeitszeit(slug: str, d: dict, k: dict, defs: dict) -> dict:
+    """Wann ein Server-Agent arbeitet: was ihn weckt (Mail, Chat, Telegram, Wiedervorlagen) und seine Routinen
+    aus agent.yaml (daraus macht routinen_einrichten() die Hermes-Cronjobs)."""
+    weckt = []
+    if ausloeser_agent(k, defs) == slug and ausloeser_modus(k, "AUSLOESER_WECKEN", ("aus", "schatten", "karte", "voll")) in ("karte", "voll"):
+        adr = str(d.get("postfach") or "").strip().lower()
+        weckt.append(f"Jede neue Mail an {adr}" if POSTFACH_ANZEIGE.match(adr) else "Jede neue Mail im Postfach")
+    rc_ = d.get("rocketchat") or {}
+    weckt.append(f"Jede Nachricht im Team-Chat in #{rc_.get('raum') or slug}")
+    weitere = [x for x in (rc_.get("weitere_raeume") or []) if isinstance(x, str)]
+    if weitere:
+        weckt.append(f"Erwähnung mit @{slug} in " + ", ".join("#" + x for x in weitere))
+    if d.get("telegram"):
+        weckt.append("Nachrichten des Eigentümers per Telegram")
+    if (k.get("WIEDERVORLAGEN") or "an").strip().lower() != "aus":
+        weckt.append("Fällige Wiedervorlagen")
+    plaene = [{"name": _anzeige_name(str(r["name"])), "text": zeitplan_text(r["zeitplan"])}
+              for r in (d.get("routinen") or []) if isinstance(r, dict) and r.get("name") and r.get("zeitplan") and r.get("auftrag")]
+    return {"weckt": weckt, "zeitplaene": plaene[:12]}
+
+
 def team_profile(defs: dict) -> list:
     ordner = WISSEN / "team" / "steckbriefe"
     briefe = {}
@@ -2282,6 +2414,8 @@ def team_profile(defs: dict) -> list:
         if isinstance(d, dict) and SLUG_OK.match(f.stem):
             briefe[f.stem] = d
     profile = []
+    pl = prozessliste()
+    k = konfig()
     def nr(x):  # Reihenfolge aus dem Steckbrief (Feld nr, z. B. wie im Organigramm), sonst alphabetisch dahinter
         try:
             return int(briefe.get(x, {}).get("nr", 999))
@@ -2297,7 +2431,11 @@ def team_profile(defs: dict) -> list:
              "wo": "claude", "wo_text": str(b.get("wo_text") or "Claude auf dem Agenten-Mac"), "quelle": str(b.get("quelle") or ""),
              "bereich": str(b.get("bereich") or ""), "foto": (ordner / "bilder" / f"{slug}.jpg").is_file(),
              "bild": f"/team/{slug}.jpg" if (ordner / "bilder" / f"{slug}.jpg").is_file()
-             else f"/team/{slug}.svg" if (ordner / "bilder" / f"{slug}.svg").is_file() else ""}
+             else f"/team/{slug}.svg" if (ordner / "bilder" / f"{slug}.svg").is_file() else "",
+             "regeln": [], "arbeitszeit": {"weckt": [], "zeitplaene": []}}
+        wo_teile = p["wo_text"].split(", ", 1)  # Mac-Agenten: "Claude auf dem Agenten-Mac, werktags 09:58"
+        if len(wo_teile) == 2:
+            p["arbeitszeit"]["zeitplaene"] = [{"name": "", "text": wo_teile[1]}]
         d = defs.get(slug)
         if d:  # Server-Agent: was im Wissens-Repo als Definition steht, gilt
             a = WISSEN / "agenten" / slug
@@ -2322,16 +2460,18 @@ def team_profile(defs: dict) -> list:
             p.update({"rolle": str(d.get("rolle") or p["rolle"]), "wo": "server",
                       "wo_text": "Server, Team-Chat " + ", ".join("#" + x for x in raeume),
                       "skills": _skills(a / "skills") or p["skills"],
-                      "werkzeuge": [WERKZEUG_TEXT.get(w, w) for w in wz],
+                      "werkzeuge": [werkzeug_text(w, d, r) for w in wz],
                       "rechte": {"liest": list(dict.fromkeys(_pfad_text(x, slug) for x in _liste(r.get("lesen")))),
                                  "schlaegt_vor": list(dict.fromkeys(_pfad_text(x, slug) for x in _liste(r.get("vorschlagen")))),
                                  "nach_freigabe": nach, "darf_selbst": selbst},
-                      "quelle": "Wissens-Repo: agent.yaml, rolle.md, rechte.yaml, skills/"})
+                      "regeln": regeln_lesen(a / "regeln.md"), "arbeitszeit": arbeitszeit(slug, d, k, defs),
+                      "quelle": "Wissens-Repo: agent.yaml, rolle.md, regeln.md, rechte.yaml, skills/"})
             if not p["identitaet"]:  # Steckbrief (dritte Person, fuer Menschen) vor rolle.md (an den Agenten gerichtet)
                 try:
                     p["identitaet"] = _absatz((a / "rolle.md").read_text(encoding="utf-8"))
                 except OSError:
                     pass
+        p["ablaeufe"] = ablaeufe_fuer(p["name"], pl)
         if p["rolle"]:
             profile.append(p)
     return profile
@@ -2428,6 +2568,14 @@ def prozesse_schreiben() -> int:
     return len(d["prozesse"])
 
 
+def ablaeufe_stand() -> dict:
+    """Hinweis ueber den Ablaeufen im Profil: Solange die Prozessliste nicht stable ist, ist sie ein Entwurf."""
+    d = prozessliste()
+    if not d["prozesse"]:
+        return {"entwurf": False, "hinweis": ""}
+    return {"entwurf": d["status"] != "stable", "hinweis": d["hinweis"] or "Entwurf, noch nicht bestätigt."}
+
+
 def team_profile_schreiben(defs: dict) -> int:
     """daten/leitstand/team.json und die Bilder unter daten/leitstand/team/ (nur lesen im Leitstand)."""
     profile = team_profile(defs)
@@ -2442,7 +2590,8 @@ def team_profile_schreiben(defs: dict) -> int:
         else:
             p["bild"], p["foto"] = "", False
     sicher_schreiben(DATEN / "leitstand" / "team.json",
-                     json.dumps({"agenten": profile, "organigramm": organigramm()}, ensure_ascii=False, indent=1))
+                     json.dumps({"agenten": profile, "organigramm": organigramm(), "ablaeufe": ablaeufe_stand()},
+                                ensure_ascii=False, indent=1))
     return len(profile)
 
 

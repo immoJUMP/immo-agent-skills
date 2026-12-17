@@ -580,6 +580,7 @@ function zeichnen() {
     sys.append(z);
   });
   $("#link-chat").href = lage.domain ? `https://chat.${lage.domain}` : "#";
+  const kc = $("#kopf-chat"); kc.href = lage.domain ? `https://chat.${lage.domain}` : "#"; kc.hidden = !lage.domain;
   // Abmelden gibt es nur mit dem Anmeldedienst (Google mit Passwortfeld). Bei reiner Passwort-Anmeldung
   // (Basic-Auth) vergisst der Browser das Passwort erst beim Schliessen, dann bleibt der Knopf weg.
   if (lage.benutzer) $("#konto-name").textContent = wer(lage.benutzer);
@@ -599,6 +600,7 @@ function zeichnen() {
 // Galerie mit Bild, Name und Rolle; ein Klick oeffnet das Profil, darin blaettern mit Pfeilen, Wischen und Tastatur.
 let profile = null;
 let org = {};
+let teamAblaeufe = {};  // Hinweis ueber den Ablaeufen im Profil (Entwurf der Prozessliste)
 let suche = "";
 let profilIndex = -1;
 const TEAM_ICON = {
@@ -616,6 +618,8 @@ const TEAM_ICON = {
   cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/>',
   briefcase: '<path d="M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/><rect width="20" height="14" x="2" y="6" rx="2"/>',
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  glocke: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  uhr: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
 };
 const teamSvg = (n, k = "i") => `<svg class="${k}" viewBox="0 0 24 24" aria-hidden="true">${TEAM_ICON[n]}</svg>`;
 function knoten(tag, klasse, text) {
@@ -663,6 +667,7 @@ function trefferGrund(p, q) {
   const sk = (p.skills || []).find(x => has(x.name) || has(x.text)); if (sk) return "Skill: " + sk.name;
   const wz = (p.werkzeuge || []).find(has); if (wz) return "Werkzeug: " + wz;
   const pr = (p.prinzipien || []).find(has); if (pr) return "Prinzip: " + pr;
+  const ab = (p.ablaeufe || []).find(x => has(x.name)); if (ab) return "Ablauf: " + ab.name;
   const r = p.rechte || {};
   const re_ = [].concat(r.liest || [], r.schlaegt_vor || [], r.nach_freigabe || [], r.darf_selbst || []).find(has); if (re_) return "Recht: " + re_;
   if (has(p.identitaet)) return "In der Aufgabe erwähnt";
@@ -734,7 +739,7 @@ function teamZeichnen() {
     if (e.key === "Escape") { suche = ""; feld.value = ""; malen(); }
   };
   malen();
-  if (profilIndex >= 0) profilZeichnen();
+  if (profilIndex >= 0) profilZeichnen(true);
 }
 document.addEventListener("keydown", e => {
   const f = $("#team-suche");
@@ -757,10 +762,89 @@ function abschnitt(ziel, titel, eintraege, art = "liste") {
   }
   ziel.append(s);
 }
-function profilZeichnen() {
+// Chat-Raum als Link (Rocket.Chat). Ohne Domain (noch keine Lage) bleibt es Text.
+function raumUrl(raum) { return lage && lage.domain && raum ? `https://chat.${lage.domain}/group/${encodeURIComponent(raum)}` : ""; }
+function mitRaeumen(el, text) {
+  String(text || "").split(/(#[a-z0-9][a-z0-9-]*)/).forEach((t, i) => {
+    if (!t) return;
+    const url = i % 2 ? raumUrl(t.slice(1)) : "";
+    if (url) { const a = knoten("a", "raum", t); a.href = url; a.target = "_blank"; a.rel = "noopener"; el.append(a); }
+    else el.append(document.createTextNode(t));
+  });
+  return el;
+}
+// Text mit `Code` aus regeln.md: Code als <code>, alles per textContent (kein HTML aus dem Repo).
+function mitCode(el, text) {
+  String(text || "").split("`").forEach((t, i) => { if (t) el.append(i % 2 ? knoten("code", "", t) : document.createTextNode(t)); });
+  return el;
+}
+function wannAbschnitt(ziel, p) {
+  const a = p.arbeitszeit || {}, weckt = a.weckt || [], plaene = a.zeitplaene || [];
+  if (!weckt.length && !plaene.length) return;
+  const s = knoten("section", "p-abschnitt p-wann"); s.append(knoten("h4", "", `Wann ${p.name} arbeitet`));
+  const box = knoten("div", "wann");
+  if (weckt.length) {
+    const b = knoten("div", "wann-box");
+    const h = knoten("div", "recht-kopf"); h.innerHTML = teamSvg("glocke"); h.append(knoten("b", "", "Wird geweckt durch")); b.append(h);
+    const ul = knoten("ul"); weckt.forEach(x => ul.append(mitRaeumen(knoten("li"), x))); b.append(ul); box.append(b);
+  }
+  const b = knoten("div", "wann-box");
+  const h = knoten("div", "recht-kopf"); h.innerHTML = teamSvg("uhr");
+  h.append(knoten("b", "", p.wo === "server" ? "Feste Zeiten" : "Feste Zeiten auf dem Mac")); b.append(h);
+  if (plaene.length) {
+    const ul = knoten("ul");
+    plaene.forEach(x => { const li = knoten("li"); if (x.name) li.append(knoten("b", "", x.name + ": ")); li.append(x.text); ul.append(li); });
+    b.append(ul);
+  } else b.append(knoten("p", "leer", "keine, arbeitet nur auf Anlass"));
+  box.append(b); s.append(box); ziel.append(s);
+}
+function ablaeufeAbschnitt(ziel, p) {
+  const liste = p.ablaeufe || []; if (!liste.length) return;
+  const s = knoten("section", "p-abschnitt"); s.append(knoten("h4", "", `Abläufe (${liste.length})`));
+  if (teamAblaeufe.entwurf) { const h = knoten("p", "hinweis pz-entwurf p-entwurf"); h.append(knoten("b", "", teamAblaeufe.hinweis)); s.append(h); }
+  const box = knoten("div", "p-ablaeufe");
+  liste.forEach(a => {
+    const z = knoten("div", "p-ablauf");
+    const m = knoten("div", "pz-mitte");
+    m.append(knoten("b", "", a.name));
+    const mit = a.agent && a.agent !== p.name ? `Agent: ${a.agent}` : "";
+    m.append(knoten("span", "pz-offen", [a.wo, mit, `Verantwortlich: ${a.verantwortlich || "offen"}`].filter(Boolean).join(" · ")));
+    z.append(m, knoten("span", `pz-status pz-${PZ_FARBE[a.status] || "leise"}`, a.status_text || a.status));
+    box.append(z);
+  });
+  s.append(box); ziel.append(s);
+}
+function regelnAbschnitt(ziel, p) {
+  const r = p.regeln || [];
+  const s = knoten("section", "p-abschnitt p-regeln");
+  s.append(knoten("h4", "", "Regeln"));
+  if (!r.length) {
+    if (p.wo === "server") return;
+    s.append(knoten("p", "leer", "Stehen noch im Auftrag auf dem Mac und kommen mit dem Umzug hierher.")); ziel.append(s); return;
+  }
+  r.forEach(a => {
+    const d = knoten("details", "regel");
+    const sum = knoten("summary"); sum.innerHTML = teamSvg("rechts"); sum.append(knoten("b", "", a.titel));
+    if (a.technik) sum.append(knoten("span", "regel-technik", "Technik für den Agenten"));
+    d.append(sum);
+    const inhalt = knoten("div", "regel-inhalt");
+    (a.bloecke || []).forEach(b => {
+      if (b.liste) { const ul = knoten("ul", "punkte"); b.liste.forEach(x => ul.append(mitCode(knoten("li"), x))); inhalt.append(ul); }
+      else if (b.text) inhalt.append(mitCode(knoten("p"), b.text));
+    });
+    d.append(inhalt); s.append(d);
+  });
+  ziel.append(s);
+}
+function profilZeichnen(behalten = false) {
   const p = profile[profilIndex]; if (!p) return;
   const d = $("#profil");
-  const inhalt = $("#profil-inhalt"); inhalt.textContent = ""; inhalt.scrollTop = 0;
+  const inhalt = $("#profil-inhalt");
+  // Beim Neuladen der Lage (alle 30 s) bleiben Scrollstand und aufgeklappte Regeln desselben Profils erhalten.
+  const gleich = behalten && d.open && inhalt.dataset.slug === p.slug;
+  const oben = gleich ? inhalt.scrollTop : 0;
+  const offen = gleich ? [...inhalt.querySelectorAll("details.regel[open] summary b")].map(x => x.textContent) : [];
+  inhalt.textContent = ""; inhalt.dataset.slug = p.slug;
   const kopf = knoten("header", "p-kopf");
   kopf.append(bild(p, "p-avatar"));
   const t = knoten("div", "p-titel");
@@ -771,16 +855,22 @@ function profilZeichnen() {
   marken.append(knoten("span", "marke ki-marke", p.foto ? "KI-Agent · Porträt KI-erzeugt" : "KI-Agent"));
   t.append(marken);
   const ort = knoten("p", "p-ort"); ort.innerHTML = teamSvg(p.wo === "server" ? "server" : "mac");
-  ort.append(knoten("span", "", p.wo_text || (p.wo === "server" ? "Server" : "Claude auf dem Agenten-Mac")));
+  ort.append(mitRaeumen(knoten("span"), p.wo_text || (p.wo === "server" ? "Server" : "Claude auf dem Agenten-Mac")));
   t.append(ort);
   const l = liveInfo(p);
-  if (l) {
-    const z = knoten("p", "p-live", l.text);
-    if (l.chat) { const a = knoten("a", "", "Im Chat öffnen"); a.href = l.chat; a.target = "_blank"; a.rel = "noopener"; z.append(a); }
+  const chat = (l && l.chat) || raumUrl(ber && ber.raum);
+  if (l || chat) {
+    const z = knoten("p", "p-live", l ? l.text : "");
+    if (chat) {
+      const a = knoten("a", "", l && l.chat ? "Im Chat öffnen" : `#${ber.raum} im Chat öffnen`);
+      a.href = chat; a.target = "_blank"; a.rel = "noopener"; z.append(a);
+    }
     t.append(z);
   }
   kopf.append(t); inhalt.append(kopf);
   if (p.identitaet) inhalt.append(knoten("p", "p-identitaet", p.identitaet));
+  wannAbschnitt(inhalt, p);
+  ablaeufeAbschnitt(inhalt, p);
   const raster = knoten("div", "p-raster");
   abschnitt(raster, "Prinzipien", p.prinzipien);
   abschnitt(raster, "Skills", p.skills, "skills");
@@ -798,9 +888,12 @@ function profilZeichnen() {
     rr.append(box);
   });
   rechte.append(rr); inhalt.append(rechte);
+  regelnAbschnitt(inhalt, p);
   if (p.quelle) inhalt.append(knoten("p", "p-quelle", "Quelle: " + p.quelle));
   $("#profil-zaehler").textContent = `${profilIndex + 1} von ${profile.length}`;
+  inhalt.querySelectorAll("details.regel").forEach(x => { if (offen.includes($("summary b", x).textContent)) x.open = true; });
   if (!d.open) d.showModal();
+  inhalt.scrollTop = oben;
 }
 function profilOeffnen(i) {
   profilIndex = (i + profile.length) % profile.length;
@@ -839,6 +932,7 @@ async function teamLaden() {
     const d = await r.json();
     profile = d.agenten || [];
     org = d.organigramm || {};
+    teamAblaeufe = d.ablaeufe || {};
     if (!profile.length) return;
     const rang = id => { const i = (org.bereiche || []).findIndex(b => b.id === id); return i < 0 ? 99 : i; };
     profile = profile.map((p, i) => [p, i]).sort((a, b) => rang(a[0].bereich) - rang(b[0].bereich) || a[1] - b[1]).map(x => x[0]);

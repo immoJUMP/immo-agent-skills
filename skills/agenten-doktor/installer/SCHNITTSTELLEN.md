@@ -316,6 +316,7 @@ rocketchat:
   weitere_raeume: [team]
 telegram: false             # nur ein Agent pro Bot, normalerweise Kurt
 werkzeuge: [mietjump, gmail, veroeffentlichen, vorschlag, fallbuch]
+postfach: "verwaltung@"     # freiwillig, nur Anzeige im Leitstand (Team-Profil)
 routinen:
   - name: mieteingang
     zeitplan: "0 9 * * 1-5"
