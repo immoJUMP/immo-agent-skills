@@ -134,6 +134,110 @@ class TeamProfileTest(unittest.TestCase):
         self.assertNotIn("kaputt", [r for r in t if not r])
 
 
+@unittest.skipUnless(HAT_YAML, "PyYAML fehlt (Test laeuft auf dem Server)")
+class SteckbriefAusbauTest(unittest.TestCase):
+    """Ablaeufe, Regeln, wann der Agent arbeitet, Werkzeuge in Klartext."""
+    def setUp(self):
+        self.d = doktor_laden(Path(tempfile.mkdtemp()))
+        w = self.d.WISSEN
+        a = w / "agenten" / "anna"
+        a.mkdir(parents=True)
+        (a / "rolle.md").write_text("# Anna\n\nDu bist Anna.\n")
+        (a / "rechte.yaml").write_text("nahaus_schreiben: [nahaus_post_api_v2_tasks]\ngoogle: [kalender-lesen]\n")
+        (a / "regeln.md").write_text(
+            "# Regeln für Anna\n\nVorweg ein **Satz**\nüber zwei Zeilen.\n\n## Nie selbst\n\n- Keine Mail senden.\n"
+            "- Keine Zahlung,\n  auch nicht klein.\n\n## Schnell abfragen\n\nRufe `tool_call` auf.\n\n"
+            "- Aufgaben: `mcp__x_tasks`, query `completed`\n\n### Unterpunkt\n\n1. Erstens\n2. Zweitens\n")
+        (w / "team" / "prozesse").mkdir(parents=True)
+        (w / "team" / "prozesse" / "prozessliste.yaml").write_text(
+            "status: draft\nhinweis: Entwurf, wird abgestimmt.\norte: {hermes: Server, mac: Mac, beide: beide}\n"
+            "status_texte: {live: läuft, regel: 'nur Karte, Regel fehlt'}\nprozesse:\n"
+            "  - {id: P01, name: Post sichten, agent: 'Anna (Mac)', wo: mac, status: live}\n"
+            "  - {id: P02, name: Scan, agent: 'Otto und 6 weitere, Anna', wo: beide, status: regel, verantwortlich: Eva}\n"
+            "  - {id: P03, name: Fremd, agent: 'Annabell', wo: hermes, status: live}\n"
+            "  - {id: P04, name: Alle, agent: '7 Agenten', wo: hermes, status: live}\n")
+        s = w / "team" / "steckbriefe"
+        s.mkdir(parents=True)
+        (s / "otto.yaml").write_text("name: Otto\nrolle: Controlling\nwo_text: 'Claude auf dem Agenten-Mac, werktags 09:58'\n")
+        self.defs = {"anna": {"name": "Anna", "rolle": "Mieterservice", "postfach": "verwaltung@", "postfach_entwuerfe": False,
+                              "werkzeuge": ["gmail", "nahaus", "nahaus-browser", "drive", "kalender", "veroeffentlichen"],
+                              "rocketchat": {"raum": "verwaltung", "weitere_raeume": ["team"]},
+                              "routinen": [{"name": "tagesueberblick", "zeitplan": "0 18 * * *", "auftrag": "x"},
+                                           {"name": "ohne-auftrag", "zeitplan": "0 9 * * *"}]}}
+        self.d.KONFIG.write_text("AUSLOESER_WECKEN=karte\nAUSLOESER_AGENT=anna\n")
+
+    def profile(self):
+        return {x["slug"]: x for x in self.d.team_profile(self.defs)}
+
+    def test_werkzeuge_in_klartext_ohne_wache(self):
+        wz = self.profile()["anna"]["werkzeuge"]
+        self.assertEqual(wz[0], "Postfach verwaltung@ (lesen und sortieren; keine Antwortentwürfe)")
+        self.assertIn("Nahaus (lesen; ändern nur nach Freigabe)", wz)
+        self.assertIn("Nahaus im Browser (lesen; Schritte nur nach Freigabe)", wz)
+        self.assertIn("Google-Kalender (nur lesen)", wz)  # ohne kalender-vorschlagen keine Termine
+        for w in wz:
+            self.assertNotIn("Wache", w)
+            self.assertNotIn("Weiche", w)
+        d = {"postfach": "<b>x</b>@"}
+        self.assertEqual(self.d.werkzeug_text("gmail", d, {}), "Postfach (lesen; senden nur nach Freigabe)")
+        self.assertEqual(self.d.werkzeug_text("nahaus", {}, {}), "Nahaus (nur lesen)")
+
+    def test_wann_sie_arbeitet(self):
+        p = self.profile()
+        a = p["anna"]["arbeitszeit"]
+        self.assertEqual(a["weckt"], ["Jede neue Mail an verwaltung@", "Jede Nachricht im Team-Chat in #verwaltung",
+                                      "Erwähnung mit @anna in #team", "Fällige Wiedervorlagen"])
+        self.assertEqual(a["zeitplaene"], [{"name": "Tagesüberblick", "text": "täglich 18:00"}])
+        self.assertEqual(p["otto"]["arbeitszeit"], {"weckt": [], "zeitplaene": [{"name": "", "text": "werktags 09:58"}]})
+        self.d.KONFIG.write_text("AUSLOESER_WECKEN=schatten\nAUSLOESER_AGENT=anna\nWIEDERVORLAGEN=aus\n")
+        self.defs["anna"]["telegram"] = True
+        a = self.profile()["anna"]["arbeitszeit"]
+        self.assertNotIn("Jede neue Mail an verwaltung@", a["weckt"])  # Schatten weckt niemanden
+        self.assertNotIn("Fällige Wiedervorlagen", a["weckt"])
+        self.assertIn("Nachrichten des Eigentümers per Telegram", a["weckt"])
+
+    def test_zeitplan_text(self):
+        z = self.d.zeitplan_text
+        self.assertEqual(z("0 18 * * *"), "täglich 18:00")
+        self.assertEqual(z("30 7 * * 1-5"), "werktags 07:30")
+        self.assertEqual(z("0 8,12 * * 1"), "montags 08:00, 12:00")
+        self.assertEqual(z("47 10 3 * *"), "monatlich am 3. um 10:47")
+        self.assertEqual(z("*/5 * * * *"), "Zeitplan */5 * * * *")
+        self.assertEqual(z("30m"), "Zeitplan 30m")
+
+    def test_ablaeufe_aus_der_prozessliste(self):
+        p = self.profile()
+        ab = p["anna"]["ablaeufe"]
+        self.assertEqual([x["id"] for x in ab], ["P01", "P02"])  # Annabell und "7 Agenten" gehoeren nicht dazu
+        self.assertEqual((ab[0]["wo"], ab[0]["status_text"], ab[0]["verantwortlich"]), ("Mac", "läuft", "offen"))
+        self.assertEqual((ab[1]["agent"], ab[1]["verantwortlich"]), ("Otto und 6 weitere, Anna", "Eva"))
+        self.assertEqual([x["id"] for x in p["otto"]["ablaeufe"]], ["P02"])
+        self.d.team_profile_schreiben(self.defs)
+        tj = json.loads((self.d.DATEN / "leitstand" / "team.json").read_text())
+        self.assertEqual(tj["ablaeufe"], {"entwurf": True, "hinweis": "Entwurf, wird abgestimmt."})
+        (self.d.WISSEN / "team" / "prozesse" / "prozessliste.yaml").unlink()
+        self.assertEqual(self.d.ablaeufe_stand(), {"entwurf": False, "hinweis": ""})
+        self.assertEqual(self.profile()["anna"]["ablaeufe"], [])
+
+    def test_regeln_als_abschnitte(self):
+        r = self.profile()["anna"]["regeln"]
+        self.assertEqual([x["titel"] for x in r], ["Grundsatz", "Nie selbst", "Unterpunkt", "Schnell abfragen"])
+        self.assertEqual(r[0]["bloecke"], [{"text": "Vorweg ein Satz über zwei Zeilen."}])
+        self.assertEqual(r[1]["bloecke"], [{"liste": ["Keine Mail senden.", "Keine Zahlung, auch nicht klein."]}])
+        self.assertEqual(r[2]["bloecke"], [{"liste": ["Erstens", "Zweitens"]}])
+        self.assertTrue(r[3]["technik"])  # vor allem Befehle: hinten und als technisch markiert
+        self.assertFalse(r[1]["technik"])
+        self.assertEqual(self.profile()["otto"]["regeln"], [])  # Mac-Agent: Regeln liegen noch nicht im Repo
+        self.assertEqual(self.d.regeln_lesen(self.d.WISSEN / "fehlt.md"), [])
+
+    def test_app_setzt_regeltext_nur_als_text(self):
+        js = (API.parent / "site" / "app.js").read_text()
+        rumpf = js[js.index("function regelnAbschnitt"):js.index("function profilZeichnen")]
+        self.assertNotIn("innerHTML = a.", rumpf)
+        self.assertNotIn("innerHTML = b.", rumpf)
+        self.assertIn('id="kopf-chat"', (API.parent / "site" / "index.html").read_text())
+
+
 class LeitstandTeamUndAppTest(unittest.TestCase):
     def setUp(self):
         self.daten = Path(tempfile.mkdtemp())

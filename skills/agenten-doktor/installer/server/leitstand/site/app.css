@@ -238,12 +238,39 @@ dialog#profil[open]{display:flex;flex-direction:column;animation:auf .22s ease-o
 .recht ul{margin:0;padding-left:18px;font-size:.86rem;line-height:1.45}
 .recht .leer{margin:0;color:var(--leise);font-size:.86rem}
 .p-quelle{margin:24px 28px 0;color:var(--leise);font-size:.75rem}
+/* Profil: wann der Agent arbeitet, seine Ablaeufe und Regeln (nur lesen) */
+.wann{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.wann-box{padding:12px 14px;border-radius:14px;border:1px solid var(--linie);background:var(--flaeche-2)}
+.wann-box ul{margin:0;padding-left:18px;font-size:.88rem;line-height:1.5}
+.wann-box .leer{margin:0;color:var(--leise);font-size:.86rem}
+.p-entwurf{margin:0 0 10px;padding:10px 14px;font-size:.84rem}
+.p-ablaeufe{border-radius:14px;border:1px solid var(--linie);background:var(--flaeche-2);overflow:hidden}
+.p-ablauf{display:flex;gap:12px;align-items:flex-start;padding:10px 14px}
+.p-ablauf+.p-ablauf{border-top:1px solid var(--linie)}
+.p-ablauf b{font-size:.9rem;font-weight:650}
+.p-ablauf .pz-offen{color:var(--leise)}
+.p-regeln .leer{margin:0;color:var(--leise);font-size:.86rem}
+.regel{border-top:1px solid var(--linie)}
+.regel:last-of-type{border-bottom:1px solid var(--linie)}
+.regel summary{display:flex;align-items:center;gap:8px;padding:11px 2px;cursor:pointer;list-style:none;font-size:.92rem}
+.regel summary::-webkit-details-marker{display:none}
+.regel summary svg.i{width:16px;height:16px;color:var(--leise);transition:transform .15s}
+.regel[open] summary svg.i{transform:rotate(90deg)}
+.regel-inhalt{padding:0 2px 12px 24px;font-size:.9rem;line-height:1.5}
+.regel-inhalt p{margin:0 0 8px}
+.regel-technik{margin-left:auto;color:var(--leise);font-size:.72rem;font-weight:600;white-space:nowrap}
+.regel-inhalt .punkte li{display:block}
+.p-ort a.raum,.wann-box a.raum{color:var(--akzent);text-decoration:none;font-weight:600}
+a.rund{text-decoration:none}
+a.rund[hidden]{display:none}
+.p-ablauf .pz-status{max-width:38%}
+.regel-inhalt code{font:.82em ui-monospace,SFMono-Regular,Menlo,monospace;background:color-mix(in srgb,var(--text) 7%,transparent);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
 @media (max-width:640px){
   dialog#profil{width:100vw;height:100dvh;max-height:100dvh;border-radius:0}
   .p-kopf{flex-direction:column;text-align:center;padding:24px 20px 20px}
   .p-ort,.p-live{justify-content:center}
   .p-avatar{width:132px;height:132px}
-  .p-raster,.rechte{grid-template-columns:1fr}
+  .p-raster,.rechte,.wann{grid-template-columns:1fr}
   .p-identitaet,.p-abschnitt,.p-quelle{margin-left:20px;margin-right:20px}
   .p-raster .p-abschnitt+.p-abschnitt{margin-left:20px}
   .galerie{grid-template-columns:repeat(2,1fr)}
