@@ -359,3 +359,6 @@ a.rund[hidden]{display:none}
 .pz-gelb{background:var(--gelb-hell);color:var(--gelb)}
 .pz-rot{background:var(--dringend-hell);color:var(--dringend)}
 .pz-leise{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--leise)}
+
+/* Direktlink: angesprungene Karte kurz hervorheben */
+.eintrag.angesprungen{background:var(--akzent-hell,#f4eee8);transition:background .6s}

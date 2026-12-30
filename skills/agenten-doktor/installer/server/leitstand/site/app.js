@@ -510,7 +510,7 @@ function haeuserBauen(ziel) {
 
 function eintragBauen(k) {
   const id = k.id;
-  const e = document.createElement("div"); e.className = "eintrag" + (aufgeklappt.has(id) ? " auf" : "");
+  const e = document.createElement("div"); e.className = "eintrag" + (aufgeklappt.has(id) ? " auf" : ""); e.dataset.id = id;
   const r = document.createElement("button"); r.className = "reihe"; r.type = "button";
   r.setAttribute("aria-expanded", aufgeklappt.has(id) ? "true" : "false");
   r.innerHTML = `<span class="wer"></span><span class="mitte"><span class="t"></span><span class="u"></span></span>`
@@ -1006,10 +1006,39 @@ async function laden(frisch = false) {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).fehler || `HTTP ${r.status}`);
     lage = await r.json();
     zeichnen();
+    direktlink();
   } catch (e) {
     $("#stand").textContent = `Nicht aktuell: ${e.message}`; $("#stand").classList.add("alt");
   }
 }
+
+// Direktlinks von aussen (Chat, Seiten der Agenten): #haeuser, #haus/<Haus>, #vorgang/<V-Nummer oder Karten-ID>.
+// Oeffnet "Entscheiden" in der Ansicht Haeuser, klappt Haus und Karte auf und scrollt hin. Jeder Link wirkt einmal,
+// das Neuladen alle 30 Sekunden springt nicht erneut.
+let linkErledigt = "";
+const vnorm = s => String(s || "").toLowerCase().replace(/^v-/, "").replace(/\s+/g, "");
+function direktlink() {
+  const h = decodeURIComponent(location.hash || "");
+  if (!lage || h === linkErledigt || !/^#(haeuser|haus\/|vorgang\/)/.test(h)) return;
+  linkErledigt = h;
+  const tab = $("#tab-entscheidungen"); if (tab) tab.click();
+  const knopf = $(".filterknopf[data-filter=haeuser]"); if (knopf) knopf.click();
+  let ziel = null;
+  if (h.startsWith("#haus/")) haeuserAuf.add(h.slice(6));
+  if (h.startsWith("#vorgang/")) {
+    const v = vnorm(h.slice(9));
+    const k = lage.offen.find(x => vnorm(x.vorgang) === v || x.id === h.slice(9)
+      || (x.fruehere || []).some(f => f.id === h.slice(9)));
+    if (!k) { melden("Diese Entscheidung ist nicht mehr offen. Hier siehst du alles, was noch wartet."); zeichnen(); return; }
+    haeuserAuf.add(k.objekt || ALLGEMEIN); aufgeklappt.add(k.id); offeneDetails.add(k.id); ziel = k.id;
+  }
+  zeichnen();
+  if (ziel) {
+    const el = document.querySelector(`.eintrag[data-id="${CSS.escape(ziel)}"]`);
+    if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("angesprungen"); setTimeout(() => el.classList.remove("angesprungen"), 2500); }
+  }
+}
+window.addEventListener("hashchange", direktlink);
 
 document.querySelectorAll(".tab").forEach(t => t.onclick = () => {
   document.querySelectorAll(".tab").forEach(x => x.classList.toggle("aktiv", x === t));
