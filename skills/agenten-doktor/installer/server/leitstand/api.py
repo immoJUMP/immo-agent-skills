@@ -812,7 +812,8 @@ def vermerk(benutzer: str) -> str:
     """Wer geantwortet hat, wenn es nicht der Inhaber war. Ohne Klammern und Umbrueche, damit niemand sich umbenennen kann."""
     if benutzer == INHABER:
         return ""
-    name = re.sub(r"[\[\]\s]+", " ", namen().get(benutzer, benutzer)).strip()[:60]
+    name = re.sub(r"\s*\([^)]*\)", "", namen().get(benutzer, benutzer))  # "Kim (Postfach)" wird "Kim"
+    name = re.sub(r"[\[\]\s]+", " ", name).strip()[:60] or benutzer
     return f"[{name}, {stapel.ANSICHTEN[ansicht(benutzer)]}] "
 
 

@@ -36,14 +36,17 @@ STANDARD = {
     "stunden_agent": 24,
     # Gefahr fuer Menschen oder Haus: kuerzere Frist bis zur Vertretung in Stunden. 0 = keine Ausnahme, es gelten die Tage oben.
     "stunden_gefahr": 0,
+    # Ab wann die Uhr fuer die Vertretung laeuft (JJJJ-MM-TT oder mit Uhrzeit), damit ein Altbestand nicht sofort wandert.
+    "vertretung_ab": "",
     "portion": 10,
     # Agent -> Ansicht, zu der seine Karten gehoeren. Fehlt ein Agent hier, sieht ihn nur die Geschaeftsfuehrung.
     "agenten": {},
-    # Fuer die Verwaltung unsichtbar. Wortanfaenge, gross und klein egal; "=" davor heisst: nur das ganze Wort.
+    # Fuer die Verwaltung unsichtbar. Wortanfaenge, gross und klein egal; "=" davor heisst: nur das ganze Wort,
+    # "~" davor: nur im Titel, Vorschlag und in den Optionen (in der Lage steht das Wort oft nur nebenbei).
     "verborgen": {
         "Ankauf": ["ankauf", "exposé", "expose", "makler", "notar", "kaufvertrag", "kaufpreis", "kaufangebot",
-                   "grundbuch", "grunderwerb", "due diligence"],
-        "Finanzen": ["=bank", "=banken", "hausbank", "darlehen", "=kredit", "=kredite", "kreditvertr", "finanzierung",
+                   "~grundbuch", "grunderwerb", "due diligence"],
+        "Finanzen": ["~=bank", "~=banken", "hausbank", "darlehen", "=kredit", "=kredite", "kreditvertr", "finanzierung",
                      "umschuldung", "zinsbindung", "tilgung", "steuerberat", "finanzamt", "umsatzsteuer", "jahresabschluss", "gewerbesteuer", "beleihung"],
         "Personal": ["=gehalt", "gehaltsa", "gehaltse", "gehälter", "arbeitsvertrag", "lohnabrechnung", "krankmeldung", "personalakte"],
     },
@@ -52,18 +55,20 @@ STANDARD = {
     # Gefahr fuer Menschen oder Haus: liegt vor jeder Rechnung, wenn der Agent die Karte als dringend meldet.
     "gefahr": ["gefahr", "gasleck", "gasgeruch", "gasleitung", "gasaustritt", "nullleiter", "stromschlag", "stromausfall",
                "kein strom", "rohrbruch", "wasserrohrbruch", "wasserschaden", "heizungsausfall", "heizung ausgefallen",
-               "ohne heizung", "keine heizung", "brand", "einsturz", "absturz"],
+               "ohne heizung", "keine heizung", "brand", "einsturz", "absturz", "entstördienst", "kohlenmonoxid", "co-wert"],
     # Sichtbar, aber Sache der Geschaeftsfuehrung (Geld und Vertraege).
     "vertraege": ["mietvertrag", "vertragsänderung", "vertragsabschluss", "nachtrag zum", "aufhebungsvertrag",
                   "wartungsvertrag", "versorgungsvertrag", "rahmenvertrag"],
     # Wandert nie in die Vertretung und laesst sich nicht wegwischen, nur bewusst antippen.
     "nie_abgeben": ["kündigung", "kündigen", "gekündigt", "mieterhöhung", "miete erhöhen", "mieten erhöhen", "indexmiete",
                     "staffelmiete", "kaution"],
+    # Betraege auf solchen Karten sind keine Ausgabe (Bescheinigung ueber 900 €, Zaehlerstand): sie machen sie nicht zur Chefsache.
+    "geld_egal": ["mietbescheinigung", "wohnungsgeberbestätigung", "zählerfoto", "zählerstand", "zählerstände"],
 }
 
 BETRAG_RE = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+|\d{1,9})(?:,(\d{1,2}|-+))?\s*(?:(Mio|Tsd|T)\.?\s*)?(?:€|EUR\b|Euro\b)", re.I)
 BETRAG_VORNE_RE = re.compile(r"(?:€|\bEUR)\s*(\d{1,3}(?:\.\d{3})+|\d{1,9})(?:,(\d{1,2}))?(?![\d])", re.I)
-FRIST_RE = re.compile(r"\b(?:frist\w*|bis(?:\s+zum|\s+spätestens|\s+einschließlich)?|spätestens|fällig\w*|notartermin|termin|"
+FRIST_RE = re.compile(r"\b(?:\w*frist\w*|bis(?:\s+zum|\s+spätestens|\s+einschließlich)?|spätestens|fällig\w*|notartermin|termin|"
                       r"besichtigung|übergabe|ablauf)\b[^\d\n]{0,18}(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})?(?!\d)", re.I)
 MITTERNACHT = timedelta(hours=1)  # deutsche Zeit grob: reicht fuer "heute" und "morgen", ohne Zeitzonen-Datenbank
 
@@ -77,7 +82,9 @@ def regeln(roh: dict | None) -> dict:
                 r[k] = {str(a): str(z) for a, z in v.items()}
             else:
                 r[k].update({str(b): [str(w).lower() for w in ws] for b, ws in v.items() if isinstance(ws, list)})
-        elif k in ("vertraege", "nie_abgeben", "gefahr") and isinstance(v, list):
+        elif k == "vertretung_ab" and _zeit(v):
+            r[k] = str(v)
+        elif k in ("vertraege", "nie_abgeben", "gefahr", "geld_egal") and isinstance(v, list):
             r[k] = [str(w).lower() for w in v]
         elif isinstance(STANDARD.get(k), int) and isinstance(v, (int, float)) and not isinstance(v, bool) \
                 and (v > 0 or k == "stunden_gefahr" and v == 0):
@@ -108,7 +115,9 @@ def kern_von(k: dict) -> str:
 
 
 def _wort(text: str, woerter: list) -> str:
-    """Erstes Wort der Liste, das im Text am Wortanfang steht ("=bank" nur als ganzes Wort, nicht "Bankverbindung")."""
+    """Erstes Wort der Liste, das im Text am Wortanfang steht ("=bank" nur als ganzes Wort, nicht "Bankverbindung").
+    Mailadressen und Webseiten zaehlen nicht (ankauf@firma.de ist noch kein Ankauf)."""
+    text = ADRESSE_RE.sub(" ", text)
     for w in woerter:
         ganz = w.startswith("=")
         if re.search(r"(?<!\w)" + re.escape(w.lstrip("=")) + (r"(?!\w)" if ganz else ""), text, re.I):
@@ -130,6 +139,7 @@ def betrag(text: str) -> float:
     return max([w for w in werte if w <= 100_000_000], default=0.0)
 
 
+ADRESSE_RE = re.compile(r"[\w.+-]+@[\w.-]*|\b(?:[\w-]+\.)+(?:de|net|com|org|eu|info)\b", re.I)
 ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATUM_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})\b")
 
@@ -167,15 +177,17 @@ def einordnen(k: dict, r: dict) -> dict:
     genannt = str(k.get("bereich") or "").strip()  # "Bereich:" auf der Karte gewinnt
     bereich = next((b for b in r["verborgen"] if b.lower() == genannt.lower()), "")
     if not bereich and not genannt:
-        bereich = next((b for b, woerter in r["verborgen"].items() if _wort(
-            text, [w for w in woerter if not _wort(text, r["ausnahmen"].get(w, []))])), "")
+        bereich = next((b for b, woerter in r["verborgen"].items()
+                        if _wort(text, [w for w in woerter if w[0] != "~" and not _wort(text, r["ausnahmen"].get(w, []))])
+                        or _wort(kern, [w[1:] for w in woerter if w[0] == "~"])), "")
     verborgen = bool(bereich) or r["agenten"].get(k.get("agent", "")) != VERWALTUNG
     # Anzeige: der Betrag, um den es geht (Feld "Betrag:", sonst Titel, sonst Vorschlag, sonst Lage).
     # Zustaendigkeit: ohne das Feld "Betrag:" zaehlt der hoechste Betrag auf der Karte, im Zweifel also die Geschaeftsfuehrung.
     fest = betrag(str(k.get("betrag") or ""))
     geld = fest or betrag(str(k.get("titel") or "")) or betrag(kern) or betrag(text)
     nie = bool(_wort(text, r["nie_abgeben"]))
-    gf = verborgen or (fest or betrag(text)) > r["grenze_euro"] or bool(_wort(kern, r["nie_abgeben"] + r["vertraege"]))
+    ausgabe = fest or (0 if _wort(str(k.get("titel") or ""), r["geld_egal"]) else betrag(text))
+    gf = verborgen or ausgabe > r["grenze_euro"] or bool(_wort(kern, r["nie_abgeben"] + r["vertraege"]))
     return {"bereich": bereich or genannt[:40] or (ANSICHTEN[GF] if verborgen else HAUS), "verborgen": verborgen,
             "nie_abgeben": nie or verborgen, "wischen": not nie and k.get("_art", "karte") == "karte",
             "betrag_euro": geld, "gefahr": bool(_wort(kern, r["gefahr"])), "zustaendig": GF if gf else VERWALTUNG}
@@ -200,11 +212,13 @@ def bewerten(k: dict, ansicht: str, r: dict, jetzt: datetime) -> dict:
     dringend = bool(k.get("dringend"))
     punkte, gruende = 0.0, []
 
-    eilig = dringend and e["gefahr"] and r["stunden_gefahr"] and tage * 24 >= r["stunden_gefahr"]
+    ab = _zeit(r["vertretung_ab"])
+    still = min(tage, max(0.0, (jetzt - ab).total_seconds() / 86400)) if ab else tage  # so lange haette jemand antworten koennen
+    eilig = dringend and e["gefahr"] and r["stunden_gefahr"] and still * 24 >= r["stunden_gefahr"]
     vertretung = ""
-    if e["zustaendig"] == VERWALTUNG and (tage >= r["tage_verwaltung"] or eilig):
+    if e["zustaendig"] == VERWALTUNG and (still >= r["tage_verwaltung"] or eilig):
         vertretung = GF
-    elif e["zustaendig"] == GF and dringend and (tage >= r["tage_geschaeftsfuehrung"] or eilig) and not e["nie_abgeben"]:
+    elif e["zustaendig"] == GF and dringend and (still >= r["tage_geschaeftsfuehrung"] or eilig) and not e["nie_abgeben"]:
         vertretung = VERWALTUNG
     entscheidbar = ansicht == GF or (not e["verborgen"] and (e["zustaendig"] == VERWALTUNG or vertretung == VERWALTUNG))
 
@@ -212,7 +226,7 @@ def bewerten(k: dict, ansicht: str, r: dict, jetzt: datetime) -> dict:
         frisch = (jetzt - (_zeit(k.get("zeit")) or seit)).total_seconds() < 86400
         punkte += 160 if frisch else 100
         gruende.append({"art": "dringend", "text": "Gefahr, dringend" if e["gefahr"] else "Dringend"})
-        punkte += 80 if e["gefahr"] else 0
+        punkte += 500 if e["gefahr"] else 0  # mehr, als alles andere zusammen ergibt
     if k.get("wichtig"):
         punkte += 60
         gruende.append({"art": "wichtig", "text": "Wichtig"})
@@ -220,7 +234,8 @@ def bewerten(k: dict, ansicht: str, r: dict, jetzt: datetime) -> dict:
     if f:
         rest = (f - (jetzt + MITTERNACHT).date()).days
         if rest <= 7:
-            punkte += 25 if rest < -3 else 45 if rest <= 1 else 30 if rest <= 3 else 12
+            # Heute und morgen zaehlt mehr als eine alte dringende Karte: danach ist es zu spaet.
+            punkte += 25 if rest < -3 else 60 if rest < 0 else 110 if rest == 0 else 90 if rest == 1 else 40 if rest <= 3 else 15
             wann = (f"Frist seit {f:%d.%m.} vorbei" if rest < 0 else "Frist heute" if rest == 0 else "Frist morgen" if rest == 1
                     else f"Frist {f:%d.%m.}")
             gruende.append({"art": "frist", "text": wann})
@@ -242,8 +257,8 @@ def bewerten(k: dict, ansicht: str, r: dict, jetzt: datetime) -> dict:
 
     if ansicht == GF and e["zustaendig"] == VERWALTUNG:
         if vertretung:
-            gruende.append({"art": "vertretung", "text": f"Verwaltung hat {_tage(int(tage), 'Tage') if tage >= 1 else 'noch'} nicht geantwortet"})
-        else:
+            gruende.append({"art": "vertretung", "text": f"Verwaltung hat {_tage(int(still), 'Tage') if still >= 1 else 'noch'} nicht geantwortet"})
+        elif not (dringend and e["gefahr"]):
             punkte -= 40
     if ansicht == VERWALTUNG and vertretung == VERWALTUNG:
         punkte += 30

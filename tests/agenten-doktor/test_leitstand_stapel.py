@@ -53,6 +53,10 @@ class Reihenfolge(unittest.TestCase):
         self.assertEqual(reihe([karte("klein", "Schild bestellen"), karte("rechnung", "Rechnung über 9.000 € zahlen", dringend=True),
                                 karte("gas", "Gasgeruch im Flur", dringend=True)]), ["gas", "rechnung", "klein"])
 
+    def test_alte_gefahr_liegt_vor_jeder_rechnung(self):
+        self.assertEqual(reihe([karte("r", "Rechnung über 30.000 € bis 01.12. zahlen", 14, dringend=True), karte("g", "Nullleiter unterbrochen", 0.5, dringend=True),
+                                karte("a", "Nullleiter unterbrochen", 14, dringend=True)], S.GF, S.regeln({"agenten": {"vera": "verwaltung"}, "vertretung_ab": JETZT.isoformat()}))[-1], "r")
+
     def test_geld_hebt_an(self):
         self.assertEqual(reihe([karte("a", "Angebot 600 €"), karte("b", "Angebot 30.000 €"), karte("c", "Angebot 2.000 €")]), ["b", "c", "a"])
 
@@ -64,6 +68,10 @@ class Reihenfolge(unittest.TestCase):
 
     def test_liegen_allein_schlaegt_nie_etwas_dringendes(self):
         self.assertEqual(reihe([karte("alt", "Tür quietscht", 59), karte("eilt", "Rückruf zugesagt", dringend=True)]), ["eilt", "alt"])
+
+    def test_frist_heute_geht_vor_altem_dringenden(self):
+        self.assertEqual(reihe([karte("alt", "Rückruf zugesagt", 6, dringend=True), karte("heute", "Kündigungsfrist Versorger 01.12.", 6),
+                                karte("woche", "Zahlen bis 07.12.", 6)]), ["heute", "alt", "woche"])
 
     def test_taeglich_neu_gemeldet_setzt_die_uhr_nicht_zurueck(self):
         k = karte("x", "Tür quietscht", 0.1, wartet_seit=(JETZT - timedelta(days=5)).isoformat())
@@ -85,6 +93,7 @@ class Reihenfolge(unittest.TestCase):
     def test_zeile_frist_gewinnt(self):
         def f(wert):
             return S.frist_von(karte("x", "Zahlen bis 20.12.", frist=wert), JETZT)
+        self.assertEqual(str(S.frist("Kündigungsfrist Versorger 03.12.", JETZT)), "2026-12-03")
         for wert, soll in (("2026-12-05", "2026-12-05"), ("05.12.2026", "2026-12-05"), ("5.12.26", "2026-12-05"), ("05.12.", "2026-12-05"),
                            ("24.10.2026", "2026-10-24"), ("bald", "2026-12-20"), ("99.99.2026", "2026-12-20"), ("", "2026-12-20")):
             with self.subTest(wert):
@@ -134,6 +143,17 @@ class Ansichten(unittest.TestCase):
         self.assertNotIn("Notar", json.dumps(d, ensure_ascii=False))
         self.assertEqual(len(stapel(karten)["offen"]), 7)
 
+    def test_nebenbei_genannt_verbirgt_nicht(self):
+        for lage in ("Mail ging an ankauf@example.de", "Inserat auf ohne-makler.net", "Konto bei der Musterbank, einer Bank im Ort", "Grundbuchauszug fehlt"):
+            with self.subTest(lage):
+                self.assertEqual(reihe([karte("x", "Rechnung zahlen", lage=lage)], S.VERWALTUNG), ["x"])
+        self.assertEqual(reihe([karte("x", "Unterlagen für die Bank")], S.VERWALTUNG), [])
+        self.assertEqual(reihe([karte("x", "Unterlagen", lage="Der Notar wartet")], S.VERWALTUNG), [])  # Eindeutiges bleibt verborgen
+
+    def test_bescheinigung_ist_keine_ausgabe(self):
+        self.assertEqual(eintrag(karte("x", "Mietbescheinigung über 890 € ausstellen"))["zustaendig"], S.VERWALTUNG)
+        self.assertEqual(eintrag(karte("x", "Reparatur für 890 €"))["zustaendig"], S.GF)
+
     def test_versicherungsmakler_ist_kein_ankauf(self):
         self.assertEqual(reihe([karte("v", "Police prüfen", lage="Makler schickt neue Police der Versicherung")], S.VERWALTUNG), ["v"])
 
@@ -178,6 +198,21 @@ class Vertretung(unittest.TestCase):
         k = karte("x", "Rohrbruch, Notdienst 1.450 €", 0.3, dringend=True)
         self.assertFalse(eintrag(k, S.VERWALTUNG)["im_stapel"])
         self.assertTrue(eintrag(k, S.VERWALTUNG, S.regeln({"agenten": {"vera": "verwaltung"}, "stunden_gefahr": 4}))["im_stapel"])
+
+    def test_uhr_laeuft_erst_ab_dem_start(self):
+        def r(ab, **m):
+            return S.regeln({"agenten": {"vera": "verwaltung"}, "vertretung_ab": ab, **m})
+        teuer, hahn = karte("x", "Rechnung über 21.000 € zahlen", 15, dringend=True), karte("y", "Hahn tropft", 15)
+        frisch, laeuft = r((JETZT - timedelta(hours=1)).isoformat()), r((JETZT - timedelta(days=2.1)).isoformat())
+        self.assertFalse(eintrag(teuer, S.VERWALTUNG, frisch)["im_stapel"])
+        self.assertTrue(eintrag(teuer, S.VERWALTUNG, laeuft)["im_stapel"])
+        self.assertEqual((eintrag(hahn, S.GF, frisch)["vertretung"], eintrag(hahn, S.GF, laeuft)["vertretung"]), ("", ""))
+        self.assertIn("Verwaltung hat 4 Tage nicht geantwortet",
+                      [g["text"] for g in eintrag(hahn, S.GF, r((JETZT - timedelta(days=4)).isoformat()))["gruende"]])
+        self.assertIn("Liegt seit 15 Tagen", [g["text"] for g in eintrag(hahn, S.VERWALTUNG, frisch)["gruende"]])  # das Alter bleibt ehrlich
+        gas = karte("g", "Gasgeruch, Notdienst 900 €", 5, dringend=True)
+        self.assertTrue(eintrag(gas, S.VERWALTUNG, r((JETZT - timedelta(hours=2)).isoformat(), stunden_gefahr=1))["im_stapel"])
+        self.assertEqual(S.regeln({"vertretung_ab": "irgendwann"})["vertretung_ab"], "")
 
     def test_nie_wegwischen(self):
         self.assertFalse(eintrag(karte("x", "Kündigung bestätigen"))["wischen"])

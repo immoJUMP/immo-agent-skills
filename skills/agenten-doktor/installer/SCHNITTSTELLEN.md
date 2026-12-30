@@ -201,7 +201,8 @@ die Verwaltung entscheiden, auch ueber 500 €. Kuendigung, Mieterhoehung und Ka
 **`daten/leitstand/stapel.json`** (freiwillig) ueberschreibt einzelne Werte aus `STANDARD` in `stapel.py`: `agenten`
 (`{"vera": "verwaltung", "anke": "geschaeftsfuehrung"}`, noetig, sobald es Ansichten gibt), `grenze_euro`, `tage_verwaltung`,
 `tage_geschaeftsfuehrung`, `tage_liegt`, `stunden_gefahr` (Gefahr und dringend: Vertretung schon nach so vielen Stunden,
-0 = aus), `portion`, `verborgen`, `nie_abgeben`. Unbrauchbare Werte werden uebergangen.
+0 = aus), `vertretung_ab` (Datum, ab dem die Uhr fuer die Vertretung laeuft: beim Einfuehren auf den Starttag setzen, sonst
+wandert der Altbestand sofort), `portion`, `verborgen`, `nie_abgeben`, `geld_egal`. Unbrauchbare Werte werden uebergangen.
 
 Weitere Wege: `POST /api/spaeter` (id, quelle, optional `zurueck`) legt eine Karte nur fuer die eigene Person zurueck,
 Dringendes 2, sonst 16 Stunden (`spaeter.json`); die Uhr fuer die Vertretung laeuft weiter. Entscheiden zwei gleichzeitig,
