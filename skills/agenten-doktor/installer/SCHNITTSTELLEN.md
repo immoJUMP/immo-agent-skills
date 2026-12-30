@@ -160,7 +160,7 @@ Nachfassen, In einer Woche wieder vorlegen **im Namen des Agenten** in dessen Ra
 zeigt der Leitstand sie nicht). Das klappt auch, wenn das Modell ausfaellt. Danach weckt er den Agenten einmal
 (einmaliger Hermes-Auftrag): Er prueft den heutigen Stand und ersetzt die Karte bei Bedarf durch eine aktualisierte mit
 demselben Vorgang, sonst `[SILENT]`. Geplante Wiedervorlagen (und solche ohne lesbares Datum) zeigt der Leitstand unter
-„Offen“, Quelle `daten/leitstand/wiedervorlagen.json`. Zustand in `daten/wiedervorlagen/zustand.json`.
+„Alle“, Quelle `daten/leitstand/wiedervorlagen.json`. Zustand in `daten/wiedervorlagen/zustand.json`.
 Schalter: `WIEDERVORLAGEN=aus`, `WIEDERVORLAGE_WECKEN=aus` (nur Karte, kein Weckruf).
 
 ### Leitstand: Entscheidungskarten und Rueckfragen
@@ -171,6 +171,43 @@ noch nichts ausführen. Ich entscheide danach.“; die Karte bleibt offen (RÜCK
 ANTWORT DA), bis eine Entscheidung folgt. Auch eine Nachricht direkt im Chat, die mit „Rückfrage“/„Frage“ beginnt oder
 mit „?“ endet, haelt die Karte offen (im Zweifel offen). Schreibt der Agent in seiner Antwort neue Zeilen
 `Vorschlag:`/`Optionen:`, ersetzen sie die der Karte. Der Leitstand zeigt die letzten 12 Nachrichten des Threads.
+
+Freiwillige Felder auf der Karte: `Verlauf: 25.11. Schaden gemeldet · 28.11. Angebot angefragt` (kurze Vorgeschichte,
+Punkte mit ` · ` getrennt), `Betrag: 480 €` (um den es geht), `Frist: 05.01.2027`, `Bereich: Vermietung`. Fehlen sie, liest
+der Leitstand Betrag, Frist und Bereich aus dem Text. Offene Karten zeigt er 60 Tage lang (`LEITSTAND_TAGE_OFFEN`).
+
+### Leitstand: Stapel, Ansichten und Vertretung
+Der Leitstand zeigt alles, was auf einen Menschen wartet, als einen Stapel: eine Karte nach der anderen, die wichtigste
+oben, zehn je Runde. Logik in `leitstand/stapel.py`, ohne Netz und Uhr. Reihenfolge nach Punkten: Gefahr, dringend, Frist,
+Geld, Liegezeit (rueckt ab dem dritten vollen Tag vor). `GET /api/lage` liefert dazu `stapel` und sortiert `offen` ebenso.
+
+**Ansichten** stehen in `daten/leitstand/benutzer.json`:
+
+    {"konten": {"mail@firma.de": "verwaltung"},
+     "benutzer": {"verwaltung": {"name": "Kim Beispiel", "rolle": "Verwaltung", "ansicht": "verwaltung",
+                                 "antworten": true, "freigeben": true}}}
+
+- `ansicht`: `geschaeftsfuehrung` (sieht alles, kann auf die andere Ansicht umschalten) oder `verwaltung` (derselbe Stapel
+  ohne Ankauf, Makler, Notar, Bank, Finanzen, Personal). Gefiltert wird im Server, Verborgenes verlaesst ihn nicht.
+- `antworten: true`: darf Karten im Thread beantworten. Weil der Leitstand immer mit dem Konto des Inhabers schreibt, setzt
+  der Server `[Name, Rolle]` vor den Text. `INHABER_BENUTZER` hat immer Ansicht Geschaeftsfuehrung und alle Rechte.
+- Hat niemand ein Feld `ansicht`, bleibt alles wie vorher: jeder sieht alles, nur der Inhaber antwortet.
+- Unbekannte Personen und Rollen bekommen die engere Ansicht, Karten nicht zugeordneter Agenten nur die Geschaeftsfuehrung.
+
+**Zustaendig** ist die Verwaltung, ausser es geht um mehr als 500 € oder um Vertraege. **Vertretung:** Antwortet die
+Verwaltung 3 Tage nicht, rueckt die Karte bei der Geschaeftsfuehrung vor. Antwortet diese bei Dringendem 2 Tage nicht, darf
+die Verwaltung entscheiden, auch ueber 500 €. Kuendigung, Mieterhoehung und Kaution warten immer auf die Geschaeftsfuehrung.
+
+**`daten/leitstand/stapel.json`** (freiwillig) ueberschreibt einzelne Werte aus `STANDARD` in `stapel.py`: `agenten`
+(`{"vera": "verwaltung", "anke": "geschaeftsfuehrung"}`, noetig, sobald es Ansichten gibt), `grenze_euro`, `tage_verwaltung`,
+`tage_geschaeftsfuehrung`, `tage_liegt`, `stunden_gefahr` (Gefahr und dringend: Vertretung schon nach so vielen Stunden,
+0 = aus), `vertretung_ab` (Datum, ab dem die Uhr fuer die Vertretung laeuft: beim Einfuehren auf den Starttag setzen, sonst
+wandert der Altbestand sofort), `portion`, `verborgen`, `nie_abgeben`, `geld_egal`. Unbrauchbare Werte werden uebergangen.
+
+Weitere Wege: `POST /api/spaeter` (id, quelle, optional `zurueck`) legt eine Karte nur fuer die eigene Person zurueck,
+Dringendes 2, sonst 16 Stunden (`spaeter.json`); die Uhr fuer die Vertretung laeuft weiter. Entscheiden zwei gleichzeitig,
+gewinnt die erste Antwort, die zweite bekommt 409 mit Name und Entscheidung.
+Demo mit erfundenen Karten: `python3 tests/agenten-doktor/leitstand_demo.py` (8801 Geschaeftsfuehrung, 8802 Verwaltung).
 
 ### Nahaus-Wache (Dienst `nahaus`, Port 8091, Netze `agenten` und `ausgang`)
 Haelt die Nahaus-Anmeldung (`NAHAUS_CLIENT_ID`, `NAHAUS_REFRESH_TOKEN` des API-Benutzers, aus
