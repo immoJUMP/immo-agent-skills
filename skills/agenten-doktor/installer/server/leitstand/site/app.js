@@ -1,8 +1,8 @@
 "use strict";
 // Leitstand: holt /api/lage, zeigt Entscheidungskarten, schickt Antworten an /api/antwort.
 const $ = (s, w = document) => w.querySelector(s);
-let lage = null, filter = "matrix";
-const aufgeklappt = new Set();  // Matrix: aufgeklappte Eintraege
+let lage = null, filter = "stapel";
+const aufgeklappt = new Set();  // Listen: aufgeklappte Eintraege
 const haeuserAuf = new Set();  // Haeuser: aufgeklappte Haeuser
 const offeneDetails = new Set();  // Karten mit aufgeklappter Lage/Vorschlag (ueberlebt das Neuzeichnen)
 // Karte -> Zahl der Menschen-Nachrichten im Verlauf beim Senden. Bis eine neue erscheint, zeigt die Karte "gesendet".
@@ -48,11 +48,11 @@ function chatLink(k) {
   return lage && lage.domain ? `https://chat.${lage.domain}/group/${encodeURIComponent(k.raum)}?msg=${encodeURIComponent(k.id)}` : "#";
 }
 
-async function antworten(k, text, knoepfe, art = "entscheidung") {
+async function antworten(k, text, knoepfe, art = "entscheidung", beiFehler = null) {
   knoepfe.forEach(b => (b.disabled = true));
   try {
     const r = await fetch("/api/antwort", {
-      method: "POST", credentials: "same-origin",
+      method: "POST", credentials: "same-origin", keepalive: true,
       headers: { "Content-Type": "application/json", "X-Leitstand": "1" },
       body: JSON.stringify({ karte: k.id, text, art }),
     });
@@ -61,9 +61,11 @@ async function antworten(k, text, knoepfe, art = "entscheidung") {
     gesendet.set(k.id, menschen(k));
     melden(art === "rueckfrage" ? `Rückfrage an ${k.agent_name} geschickt. Die Karte bleibt offen, die Antwort erscheint hier.`
                                 : `An ${k.agent_name} geschickt. Die Rückmeldung erscheint hier.`);
+    nachEntscheidung(k);
     setTimeout(laden, 1500);
   } catch (e) {
     melden(`Nicht gesendet: ${e.message}`, true);
+    if (beiFehler) beiFehler();
     knoepfe.forEach(b => (b.disabled = false));
   }
 }
@@ -91,7 +93,7 @@ function karteBauen(k) {
 
   if (gesendet.has(k.id) && menschen(k) > gesendet.get(k.id)) gesendet.delete(k.id);
   const unterwegs = gesendet.has(k.id);
-  const darf = lage.darf_antworten && k.status !== "beantwortet" && !unterwegs;
+  const darf = lage.darf_antworten && k.status !== "beantwortet" && !unterwegs && entscheidbar(k);
   const knoepfe = [];
   const opt = $(".optionen", el);
   if (darf) {
@@ -133,7 +135,8 @@ function karteBauen(k) {
   const fuss = $(".fuss", el);
   const a = document.createElement("a"); a.href = chatLink(k); a.target = "_blank"; a.rel = "noopener"; a.textContent = "Im Chat öffnen";
   fuss.append(a);
-  if (!lage.darf_antworten && k.status !== "beantwortet") fuss.append(document.createTextNode(" · Nur lesen"));
+  if (k.status !== "beantwortet" && !(lage.darf_antworten && entscheidbar(k)))
+    fuss.append(document.createTextNode(entscheidbar(k) ? " · Nur lesen" : " · Entscheidet die Geschäftsführung"));
   return el;
 }
 
@@ -189,6 +192,7 @@ async function entwurfEntscheiden(e, entscheidung, knoepfe) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.fehler || `HTTP ${r.status}`);
     melden(entscheidung === "ja" ? `Wird gesendet an ${e.an}.` : "Verworfen. Der Entwurf bleibt in Gmail.");
+    nachEntscheidung({ ...e, _art: "entwurf" });
     setTimeout(() => laden(true), 8000);
   } catch (err) {
     melden(`Nicht gespeichert: ${err.message}`, true);
@@ -213,7 +217,7 @@ function entwurfBauen(e) {
   el.append(kopf, t, an, text);
   if (e.ergebnis) { const p = document.createElement("p"); p.className = "lage"; p.textContent = e.ergebnis; el.append(p); }
   if (e.von && e.stand && e.stand !== "wartet") { const p = document.createElement("p"); p.className = "fuss"; p.textContent = `Entschieden von ${wer(e.von)}`; el.append(p); }
-  if (wartet && lage.darf_freigeben) {
+  if (wartet && lage.darf_freigeben && entscheidbar({ ...e, _art: "entwurf" })) {
     const knoepfe = [];
     if (e.vollstaendig) {
       const ja = document.createElement("button"); ja.className = "knopf"; ja.textContent = "Senden";
@@ -247,6 +251,7 @@ async function nahausEntscheiden(f, entscheidung, knoepfe) {
     melden(entscheidung === "ja" ? (kal ? `Freigegeben. Die Google-Wache trägt ${f.id} in den Kalender ein.`
       : web ? `Freigegeben. Die Browser-Wache klickt ${f.id} jetzt in Nahaus durch.`
       : `Freigegeben. Die Nahaus-Wache führt ${f.id} aus.`) : `${f.id} abgelehnt.`);
+    nachEntscheidung({ ...f, _art: "freigabe" });
     setTimeout(() => laden(true), 4000);
   } catch (e) {
     melden(`Nicht gespeichert: ${e.message}`, true);
@@ -276,7 +281,8 @@ function nahausBauen(f) {
   if (f.ergebnis) { const e = document.createElement("p"); e.className = "lage"; e.textContent = f.ergebnis; el.append(e); }
   const fuss = document.createElement("div"); fuss.className = "fuss";
   if (f.stand !== "wartet" && f.von) fuss.append(document.createTextNode(`Entschieden von ${wer(f.von)}`));
-  if (f.stand === "wartet" && lage.darf_freigeben && f.vollstaendig) {
+  const hier = lage.darf_freigeben && entscheidbar({ ...f, _art: "freigabe" });
+  if (f.stand === "wartet" && hier && f.vollstaendig) {
     const ja = document.createElement("button"); ja.className = "knopf"; ja.textContent = "Freigeben";
     const nein = document.createElement("button"); nein.className = "knopf"; nein.textContent = "Ablehnen";
     const knoepfe = [ja, nein];
@@ -284,7 +290,7 @@ function nahausBauen(f) {
     nein.onclick = () => nahausEntscheiden(f, "nein", knoepfe);
     const opt = document.createElement("div"); opt.className = "optionen"; opt.append(ja, nein); el.append(opt);
   } else if (f.stand === "wartet") {
-    fuss.append(document.createTextNode(lage.darf_freigeben ? "Zu groß zum Prüfen, nur Ablehnen im Chat" : "Nur lesen"));
+    fuss.append(document.createTextNode(hier ? "Zu groß zum Prüfen, nur Ablehnen im Chat" : lage.darf_freigeben ? "Entscheidet die Geschäftsführung" : "Nur lesen"));
   }
   if (fuss.childNodes.length) el.append(fuss);
   return el;
@@ -429,7 +435,7 @@ function wiedervorlagenBauen(ziel, wv) {
 
 function zahl(sel, n) { const e = $(sel); e.textContent = n || ""; }
 
-// Freigaben (Mail-Entwurf, Nahaus, Termin) in einer Liste. Sie wirken nach aussen, deshalb gelten sie als wichtig.
+// Freigaben (Mail-Entwurf, Nahaus, Termin) in einer Liste.
 function alleFreigaben() {
   const e = (lage.entwuerfe || []).map(x => ({ ...x, _art: "entwurf" }));
   const n = [...(lage.nahaus || []), ...(lage.kalender || []), ...(lage.browser || [])].map(x => ({ ...x, _art: "freigabe" }));
@@ -437,41 +443,6 @@ function alleFreigaben() {
 }
 const wartendeFreigabe = f => f._art === "entwurf" ? (f.stand === "wartet" && !f.entschieden) : f.stand === "wartet";
 const bauen = k => k._art === "entwurf" ? entwurfBauen(k) : k._art === "freigabe" ? nahausBauen(k) : karteBauen(k);
-const STUNDEN_LIEGT = 24;  // eine wartende Freigabe wird nach 24 Stunden dringend
-const stunden = iso => iso ? (Date.now() - new Date(iso).getTime()) / 3600000 : 0;
-
-const FELDER = [
-  { id: "jetzt", name: "Jetzt", text: "wichtig und dringend" },
-  { id: "planen", name: "Planen", text: "wichtig, nicht dringend" },
-  { id: "schnell", name: "Kurz entscheiden", text: "dringend, nicht wichtig" },
-  { id: "spaeter", name: "Später", text: "weder noch" },
-];
-
-function einordnen(k) {
-  const frei = !!k._art;
-  const wichtig = frei ? true : !!k.wichtig;
-  const dringend = frei ? stunden(k.zeit) >= STUNDEN_LIEGT : !!k.dringend;
-  return wichtig ? (dringend ? "jetzt" : "planen") : (dringend ? "schnell" : "spaeter");
-}
-
-function matrixBauen(ziel) {
-  const alle = [...lage.offen, ...alleFreigaben().filter(wartendeFreigabe)];
-  const m = document.createElement("div"); m.className = "matrix";
-  FELDER.forEach(f => {
-    const drin = alle.filter(k => einordnen(k) === f.id);
-    const feld = document.createElement("section"); feld.className = "feld " + f.id;
-    feld.innerHTML = `<div class="feld-kopf"><span class="ring"></span><div><b></b><small></small></div><span class="n"></span></div>`;
-    $("b", feld).textContent = f.name; $("small", feld).textContent = f.text; $(".n", feld).textContent = drin.length || "";
-    if (!drin.length) {
-      const l = document.createElement("p"); l.className = "feld-leer"; l.textContent = "Nichts.";
-      feld.append(l);
-    }
-    drin.forEach(k => feld.append(eintragBauen(k)));
-    m.append(feld);
-  });
-  ziel.append(m);
-}
-
 const ALLGEMEIN = "Allgemein";
 
 function haeuserBauen(ziel) {
@@ -488,7 +459,6 @@ function haeuserBauen(ziel) {
     || b[1].length - a[1].length || a[0].localeCompare(b[0], "de"));
   const m = document.createElement("div"); m.className = "haeuser";
   reihe.forEach(([haus, karten]) => {
-    karten.sort((a, b) => (b.dringend - a.dringend) || String(a.zeit).localeCompare(String(b.zeit)));
     const dringend = karten.filter(k => k.dringend).length;
     const auf = haeuserAuf.has(haus);
     const feld = document.createElement("section"); feld.className = "feld haus" + (dringend ? " jetzt" : "") + (auf ? " auf" : "");
@@ -520,7 +490,8 @@ function eintragBauen(k) {
     : k.status === "antwort" ? "Antwort da" : k.status === "rueckfrage" ? "Rückfrage gestellt" : "Entscheidung";
   $(".t", r).textContent = k._art === "entwurf" ? (k.betreff || "(ohne Betreff)") : k._art === "freigabe" ? freigabeTitel(k) : k.titel;
   const haus = filter !== "haeuser" && k.objekt ? `${k.objekt} · ` : "";
-  $(".u", r).textContent = `${haus}${k.agent_name} · ${art} · ${alter(k.zeit)}`;
+  const s = eintragZu(k), gruende = s && filter !== "haeuser" ? s.gruende.slice(0, 3).map(g => g.text).join(" · ") : "";
+  $(".u", r).textContent = `${haus}${k.agent_name} · ${gruende || `${art} · ${alter(k.zeit)}`}`;
   r.onclick = () => { aufgeklappt.has(id) ? aufgeklappt.delete(id) : aufgeklappt.add(id); zeichnen(); };
   e.append(r);
   if (aufgeklappt.has(id)) e.append(bauen(k));
@@ -529,32 +500,26 @@ function eintragBauen(k) {
 
 function zeichnen() {
   if (!lage) return;
-  const entwuerfe = lage.entwuerfe || [], nahaus = lage.nahaus || [], kalender = [...(lage.kalender || []), ...(lage.browser || [])];
-  const freigaben = alleFreigaben();
-  const liste = filter === "offen" || filter === "haeuser" ? lage.offen : filter === "erledigt" ? lage.erledigt
-    : filter === "freigaben" ? freigaben : [...lage.offen, ...freigaben.filter(wartendeFreigabe)];
-  const ziel = $("#karten"); ziel.textContent = "";
-  if (filter === "matrix") matrixBauen(ziel);
+  const ziel = $("#karten"), h = $("#hinweis"), zeilen = [];
+  if (filter !== "stapel") { ziel.textContent = ""; gezeichnet = ""; }
+  if (filter === "stapel") stapelBauen(ziel);
   else if (filter === "haeuser") haeuserBauen(ziel);
-  else liste.forEach(k => ziel.append(bauen(k)));
-  if (filter === "offen" || filter === "matrix") wiedervorlagenBauen(ziel, lage.wiedervorlagen || []);
-  zahl("#anzahl-freigaben", freigaben.filter(wartendeFreigabe).length);
-  const h = $("#hinweis");
-  const zeilen = [];
-  if (!liste.length) zeilen.push({ offen: "Nichts offen. Die Agenten haben gerade keine Entscheidung für dich.",
-    haeuser: "Nichts offen. In keinem Haus wartet gerade etwas auf dich.",
-    matrix: "Alles erledigt. Die Agenten haben gerade nichts für dich.",
-    erledigt: "Noch keine beantworteten Karten in den letzten 14 Tagen.",
-    freigaben: "Keine Freigaben in den letzten 14 Tagen." }[filter]);
+  else if (filter === "alle") { alleBauen(ziel); wiedervorlagenBauen(ziel, lage.wiedervorlagen || []); }
+  else {
+    const fertig = [...lage.erledigt, ...alleFreigaben().filter(f => !wartendeFreigabe(f))]
+      .sort((a, b) => String(b.zeit || "").localeCompare(String(a.zeit || "")));
+    fertig.forEach(k => ziel.append(bauen(k)));
+    if (!fertig.length) zeilen.push("Noch nichts entschieden.");
+  }
+  if (filter === "haeuser" && !lage.offen.length) zeilen.push("Nichts offen. In keinem Haus wartet gerade etwas auf dich.");
   if (!lage.rc_bereit) zeilen.push("Antworten ist gerade nur im Team-Chat möglich (Zugang des Leitstands fehlt).");
   if (lage.fehler && lage.fehler.length) zeilen.push("Nicht erreichbar: " + lage.fehler.join("; "));
   h.textContent = zeilen.join(" "); h.hidden = !zeilen.length;
-  zahl("#anzahl-offen", lage.offen.length);
-  const n = lage.offen.length + nahaus.filter(f => f.stand === "wartet").length + kalender.filter(f => f.stand === "wartet").length
-    + entwuerfe.filter(e => e.stand === "wartet" && !e.entschieden).length;
+  ansichtZeichnen();
+  const n = imStapel().length;
+  zahl("#anzahl-alle", (lage.stapel || []).length);
   const p = $("#tab-zahl"); p.textContent = n; p.hidden = !n;
   document.title = n ? `(${n}) Leitstand` : "Leitstand";
-  $(".filterknopf[data-filter=matrix]").textContent = "Priorität";
 
   if (profile && profile.length) { teamZeichnen(); } else {
   const team = $("#team"); team.textContent = "";
@@ -1002,9 +967,11 @@ async function prozesseLaden() {
 
 async function laden(frisch = false) {
   try {
-    const r = await fetch("/api/lage" + (frisch ? "?frisch=1" : ""), { credentials: "same-origin", cache: "no-store" });
+    const q = new URLSearchParams(); if (frisch === true) q.set("frisch", "1"); if (ansichtWunsch) q.set("ansicht", ansichtWunsch);
+    const r = await fetch("/api/lage" + (q.size ? "?" + q : ""), { credentials: "same-origin", cache: "no-store" });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).fehler || `HTTP ${r.status}`);
     lage = await r.json();
+    for (const k of [...weg.keys()]) if (!(lage.stapel || []).some(s => schluessel(s) === k && s.im_stapel && !s.spaeter)) weg.delete(k);
     zeichnen();
     direktlink();
   } catch (e) {
