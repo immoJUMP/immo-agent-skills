@@ -150,6 +150,14 @@ class Ansichten(unittest.TestCase):
         self.assertEqual(reihe([karte("x", "Unterlagen für die Bank")], S.VERWALTUNG), [])
         self.assertEqual(reihe([karte("x", "Unterlagen", lage="Der Notar wartet")], S.VERWALTUNG), [])  # Eindeutiges bleibt verborgen
 
+    def test_verborgenes_im_verlauf_verbirgt_die_ganze_karte(self):
+        for mehr in ({"fruehere": [{"titel": "Notarrechnung Kaufvertrag zahlen?", "zeit": JETZT.isoformat()}]}, {"vorgeschichte": "20.11. Makler meldet sich"},
+                     {"verlauf": [{"art": "agent", "text": "Der Kaufpreis ist noch offen", "zeit": JETZT.isoformat()}]}):
+            with self.subTest(mehr):
+                self.assertEqual(stapel([karte("x", "Anwaltsrechnung zahlen?", **mehr)], S.VERWALTUNG)["offen"], [])
+        k = karte("x", "Police prüfen", vorgeschichte="20.11. Makler der Versicherung meldet sich")
+        self.assertEqual(reihe([k], S.VERWALTUNG), ["x"])
+
     def test_bescheinigung_ist_keine_ausgabe(self):
         self.assertEqual(eintrag(karte("x", "Mietbescheinigung über 890 € ausstellen"))["zustaendig"], S.VERWALTUNG)
         self.assertEqual(eintrag(karte("x", "Reparatur für 890 €"))["zustaendig"], S.GF)

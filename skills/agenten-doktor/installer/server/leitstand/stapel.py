@@ -171,14 +171,21 @@ def frist(text: str, karte_vom: datetime) -> date | None:
     return min(treffer, default=None)
 
 
+def verlauf_von(k: dict) -> str:
+    """Was die Karte ausserdem mitbringt: fruehere Karten, Vorgeschichte, Thread. Auch dort darf nichts Verborgenes stehen."""
+    return " \n".join([str(k.get("vorgeschichte") or "")] + [str(f.get("titel") or "") for f in k.get("fruehere") or []]
+                      + [str(e.get("text") or "") for e in k.get("verlauf") or []])
+
+
 def einordnen(k: dict, r: dict) -> dict:
     """Bereich, Zustaendigkeit und Betrag einer Karte. Haengt nicht an der Person, die gerade schaut."""
     text, kern = text_von(k), kern_von(k)
     genannt = str(k.get("bereich") or "").strip()  # "Bereich:" auf der Karte gewinnt
     bereich = next((b for b in r["verborgen"] if b.lower() == genannt.lower()), "")
     if not bereich and not genannt:
+        alles = text + " \n" + verlauf_von(k)
         bereich = next((b for b, woerter in r["verborgen"].items()
-                        if _wort(text, [w for w in woerter if w[0] != "~" and not _wort(text, r["ausnahmen"].get(w, []))])
+                        if _wort(alles, [w for w in woerter if w[0] != "~" and not _wort(alles, r["ausnahmen"].get(w, []))])
                         or _wort(kern, [w[1:] for w in woerter if w[0] == "~"])), "")
     verborgen = bool(bereich) or r["agenten"].get(k.get("agent", "")) != VERWALTUNG
     # Anzeige: der Betrag, um den es geht (Feld "Betrag:", sonst Titel, sonst Vorschlag, sonst Lage).
